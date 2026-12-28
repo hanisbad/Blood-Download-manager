@@ -6,6 +6,48 @@ A free, open-source Windows x64 download manager. Choose Classic for an IDM-styl
 
 The screenshot shows six example history entries and one live local transfer. Its rate is specific to the test server.
 
+## BloodDM vs. IDM and MDM
+
+In our 256 MiB local test, BloodDM 0.6.0 delivered **7.7% higher median throughput than Internet Download Manager (IDM)** and **8.3% higher than Mister Download Manager (MDM)**. At the median, BloodDM saved 0.32 seconds per file against IDM and 0.35 seconds against MDM.
+
+| Windows download manager | Run 1 | Run 2 | Run 3 | Median time | Median rate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **BloodDM 0.6.0** | 4.257 s | 4.213 s | 4.208 s | **4.213 s** | **60.77 MiB/s** |
+| IDM 6.43 build 21 | 9.919 s | 4.535 s | 4.533 s | 4.535 s | 56.44 MiB/s |
+| MDM 0.6.1 | 4.561 s | 4.558 s | 4.562 s | 4.561 s | 56.13 MiB/s |
+
+We rotated the order each round and ran one manager at a time against the same local HTTP server, capped at 64 MiB/s across all connections. All [nine downloads](docs/benchmark-0.6.0.json) passed SHA-256 verification. The timer included launch and shutdown, which differed by app. Internet speeds will depend on the host, network and disk.
+
+<details>
+<summary>How we timed the three managers</summary>
+
+We automated BloodDM's desktop window and started IDM and MDM from the command line. Each run wrote to a fresh folder. BloodDM and MDM each had an eight-connection limit. IDM used its defaults. The server supported byte ranges but supplied no ETag or Last-Modified header. It recorded one GET per run for BloodDM, 9–11 for IDM and 15–17 for MDM.
+
+Timing included closing BloodDM, waiting for MDM's command to finish, or asking IDM to quit and waiting up to five seconds for its process. That wait may have contributed to IDM's 9.919 s first run. We kept all nine results and verified each file after timing it.
+
+We divided 256 MiB by each elapsed time to get the end-to-end rate. The percentage gains compare BloodDM's median rate with each competitor's median rate, using unrounded measurements.
+
+</details>
+
+<details>
+<summary>Seven earlier comparisons with IDM and MDM, from 24 MiB to 1 GiB</summary>
+
+These tests used earlier BloodDM builds and different local servers. Compare times within each row. Times are medians for repeated runs. The 1 GiB IDM test was a single pair.
+
+| Compared with | Local test | Runs each | BloodDM | IDM or MDM | BloodDM saved |
+| --- | --- | ---: | ---: | ---: | ---: |
+| IDM | 24 MiB, 4 MiB/s per response, default settings | 3 | **1.596 s** | 1.702 s | 106 ms |
+| IDM | 24 MiB, 4 MiB/s per response, four responses at once | 3 | **1.573 s** | 1.859 s | 286 ms |
+| IDM | 24 MiB, uncapped | 3 | **0.087 s** | 0.379 s | 292 ms |
+| IDM | 1 GiB, uncapped | 1 | **3.256 s** | 5.814 s | 2.558 s |
+| MDM | 1 GiB, default settings | 3 | **0.893 s** | 1.705 s | 812 ms |
+| MDM | 1 GiB, both capped at eight connections | 4 | **0.805 s** | 2.008 s | 1.203 s |
+| MDM | 1 GiB, both desktop apps already open | 3 | **0.887 s** | 1.985 s | 1.098 s |
+
+The [IDM tests](docs/performance.md#historical-040-comparison-with-idm) paired BloodDM 0.4.0 with IDM 6.43 build 21. The [MDM tests](docs/mdm-benchmark.md#local-1-gib-comparison) compared earlier BloodDM builds with MDM 0.6.1 on MDM's lab server. Both reports include the test conditions, transfer rates and commands.
+
+</details>
+
 ## Get started
 
 1. Run `BloodDM-0.6.0-setup-x64.exe` or extract `BloodDM-0.6.0-windows-x64.zip` to a permanent folder and open `BloodDM.exe`. The beta is unsigned. Compare the file with `SHA256SUMS` before installing. If Windows reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
@@ -56,7 +98,7 @@ The queue gives one file at a time the available bandwidth. **Settings → Trans
 - Closing the window pauses the queue. A partial file and a journal named `.blooddm-*.part` and `.blooddm-*.part.json` stay in the destination. Keep both to resume. A completed file is flushed and renamed without replacing an existing destination. The app attempts to mark it as an Internet download on filesystems supporting Windows alternate data streams.
 - The queue lives in `%LOCALAPPDATA%\Blood Download Manager\queue.json`. Unfinished links, including any signed query parameters, are stored there in plain text. Completed entries clear the URL. No browser cookies are imported. Treat saved links as private.
 
-Speed depends on the source, network and disk. See the [recorded MDM comparisons](docs/mdm-benchmark.md), [older IDM trials](docs/performance.md) and [engine details](docs/optimization-matrix.md) for test conditions and limitations. These are earlier engine measurements. They do not predict the speed of an arbitrary download.
+See the [download comparisons](#blooddm-vs-idm-and-mdm) for measured times and the [engine details](docs/optimization-matrix.md) for how BloodDM handles different servers.
 
 ## Build and test
 

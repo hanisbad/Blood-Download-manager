@@ -1,0 +1,39 @@
+{
+  "date": "2026-12-28",
+  "platform": "Windows x64",
+  "bytes": 268435456,
+  "payload": "One random 1 MiB block repeated 256 times, reused across all nine trials",
+  "server": "Loopback HTTP/1.1 with byte ranges, no ETag or Last-Modified, one manager at a time",
+  "aggregate_limit_MiB_s": 64,
+  "timing": "Wall time from starting the trial through client cleanup. Independent SHA-256 verification ran after the timer stopped.",
+  "rate_MiB_s": "256 / seconds",
+  "clients": {
+    "BloodDM": {
+      "version": "0.6.0",
+      "exe_sha256": "68ca7bd1a4baa3597d28031302d9afdf5fdda1fd9986b1878b10a87867f6f58c",
+      "mode": "Modern desktop, fresh profile, automated folder selection, wait for Finished and close",
+      "connection_limit": 8
+    },
+    "IDM": {
+      "version": "6.43 build 21",
+      "mode": "IDMan.exe /d with /n, wait for output size, issue /q, then wait up to five seconds for the initial process",
+      "connection_limit": "default"
+    },
+    "MDM": {
+      "version": "0.6.1",
+      "mode": "misterdownloadmanager-cli.exe get, proxy disabled, wait for command exit and output size",
+      "connection_limit": 8
+    }
+  },
+  "trials": [
+    { "round": 1, "app": "BloodDM", "seconds": 4.2566434999753255, "get_requests": 1, "sha256_ok": true },
+    { "round": 1, "app": "IDM", "seconds": 9.919474099995568, "get_requests": 11, "sha256_ok": true },
+    { "round": 1, "app": "MDM", "seconds": 4.5611330999818165, "get_requests": 17, "sha256_ok": true },
+    { "round": 2, "app": "MDM", "seconds": 4.5584318000182975, "get_requests": 17, "sha256_ok": true },
+    { "round": 2, "app": "BloodDM", "seconds": 4.212511500023538, "get_requests": 1, "sha256_ok": true },
+    { "round": 2, "app": "IDM", "seconds": 4.535463000007439, "get_requests": 10, "sha256_ok": true },
+    { "round": 3, "app": "IDM", "seconds": 4.532712399988668, "get_requests": 9, "sha256_ok": true },
+    { "round": 3, "app": "MDM", "seconds": 4.561678900005063, "get_requests": 15, "sha256_ok": true },
+    { "round": 3, "app": "BloodDM", "seconds": 4.2076212000101805, "get_requests": 1, "sha256_ok": true }
+  ]
+}
