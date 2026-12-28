@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [string] $Exe = "$PSScriptRoot\..\dist\BloodDM.exe",
-    [string[]] $Suites = @('transfers','retry','large_paths','handoff_visibility','queue_speed','stalls','desktop',
+    [string[]] $Suites = @('transfers','retry','large_paths','handoff_visibility','queue_speed','parallel','stalls','desktop',
         'folders','download_info','resize','repaint','scaling','checksummed','files','limits','layout','queue_tools','waves','appearance','layout_shots','host','languages_live','classic_live','phases')
 )
 $ErrorActionPreference = 'Stop'

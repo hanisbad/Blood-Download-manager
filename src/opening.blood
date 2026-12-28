@@ -70,7 +70,10 @@ priv fn read_async(r: u64, mut data: [u8], n: u64, blocks: bool) -> bool needs {
 priv fn receive(mut wire: Wire, file: u64, end: u64, m: Meter) -> Outcome needs { Http, Events, Disk, Native } {
     let clock = Pacer {}
     let pos: u64 = 0
-    let buf = Vec.filled<u8>(262144, 0)
+    let buf = Vec.filled<u8>(std.num.min(262144u64, end), 0)
+    // Keep the asynchronous read destination alive through HANDLE_CLOSING,
+    // including early returns when several transfers are cancelled together.
+    defer keep(buf)
     defer close_initial(mut wire)
     let blocks = Events.symbol(Events.module(wide("winhttp.dll")), c"WinHttpReadDataEx") != 0
     let used = Count {}

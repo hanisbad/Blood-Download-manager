@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Blood Download Manager",
   "description": "Send direct file downloads to Blood Download Manager on this PC.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5uwQ2MhxyMkzIW6NWOufVER+DljZDLfX/ZRkRE5F7dR13ZJzI+rBx5r/FYRcR2rPfSAGb/XfIYRLj9N2flXQXI8IA6gj1HNQIRbkppcNk5dnILiS+cYfVTUUlTyods6B1QHqy0M3gyFLtrIojtUgqNDM3z/suQbMRDUiOixxF9Ffd3ZLpF5DzbS15EGQzCk+Na87np6SC0Fipvr6Xrfb5UCfkE560ZmSbcFbEFQPoIxE+QSIsN2WWxS8gPuSMgOQkYeXMJnkGGHI9EW4TrGoN385+uv1pZHeEt/akrGj15dCoVRkOE9f5kZeCm8i9mDbUYF5OENdc8cfL45Ac1pYsQIDAQAB",
   "permissions": [
     "downloads",

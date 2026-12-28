@@ -86,6 +86,19 @@ def main(exe):
                 print(f"{mode} {rate:.2f} MB/s for a 10 MB/s cap in {elapsed:.2f} s")
                 assert 7 < rate <= 10.1
             assert 1 < origin.counts["range"] and origin.peak <= 8
+            with origin.lock:
+                origin.first_get = None
+            enter(origin.url + "/range/left.bin")
+            enter(origin.url + "/plain/right.bin")
+            outputs = [root / "Downloads" / name for name in ("left.bin", "right.bin")]
+            wait(lambda: all("%" in row(i) for i in (0, 1)))
+            wait(lambda: all(path.is_file() for path in outputs), 15, poll=.005)
+            elapsed = time.perf_counter() - origin.first_get
+            rate = 2 * len(BODY) / elapsed / 1e6
+            print(f"Shared 10 MB/s cap across two downloads measured {rate:.2f} MB/s")
+            assert 7 < rate <= 10.1
+            assert all(path.read_bytes() == BODY for path in outputs)
+            wait(lambda: text(125) == "4 finished")
             settings()
             select_option(222, 1)
             wait(lambda: saved()["speed_kb"] == 250)
@@ -98,7 +111,7 @@ def main(exe):
             select_option(222, 0)
             wait(lambda: saved()["speed_kb"] == 0)
             click(210)
-            wait(lambda: text(125) == "3 finished", 6)
+            wait(lambda: text(125) == "5 finished", 6)
             assert (root / "Downloads" / "live.bin").read_bytes() == BODY
             print(f"Live limit removal to completion in {time.perf_counter()-start:.2f} s, all bytes verified.")
         finally:

@@ -134,8 +134,8 @@ def main():
             enter(server.url + "/slow/Trip.mp4")
             choose(remember=True)
             wait(lambda: "MB of" in text(124))
-            enter(server.url + "/tiny/Itinerary.txt")
-            wait(lambda: "1 queued" in text(125))
+            enter(server.url + "/slow/Itinerary.txt")
+            wait(lambda: all("Downloading" in row(i) and "%" in row(i) for i in (0, 1)))
             if args.screens:
                 time.sleep(.55)
             snapshot("queue")
@@ -150,7 +150,7 @@ def main():
             command(113)
             wait(lambda: text(125) == "5 finished", 20)
             assert (downloads / "Trip.mp4").read_bytes() == BODY
-            assert (downloads / "Itinerary.txt").read_bytes() == BODY[:1027]
+            assert (downloads / "Itinerary.txt").read_bytes() == BODY
             assert any(p.endswith("/Trip.mp4") and h.startswith("bytes=0-") and tag == '"tag-2"'
                        for p,h,tag in server.requests)
             command(114)

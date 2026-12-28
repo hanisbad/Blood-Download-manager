@@ -1,15 +1,15 @@
 Package {
     name: "blooddm"
-    version: "0.6.0"
+    version: "0.6.1"
     toolchain: "0.0.25"
     entry: "blooddm.main"
     windows: Windows { product: "Blood Download Manager", description: "Blood Download Manager", icon: "assets/blooddm.ico" }
     ffi: Ffi {
         symbols: ["*"]
         windows: Link {
-            c_sources: ["peer/loader.c", "ui_scale.c"]
+            c_sources: ["peer/loader.c", "ui_scale.c", "file_drag.c"]
             ld_flags: ["-Wl,/DELAYLOAD:comdlg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll", "-Wl,/DELAYLOAD:bcrypt.dll", "-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:WINHTTP.dll", "-Wl,/DELAYLOAD:SHELL32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:ADVAPI32.dll", "-Wl,/DELAYLOAD:SHLWAPI.dll"]
-            libs: ["comdlg32", "gdiplus", "bcrypt", "user32", "comctl32", "gdi32", "kernel32", "shell32", "winhttp", "ole32", "dwmapi", "advapi32", "shlwapi", "uxtheme"]
+            libs: ["comdlg32", "gdiplus", "bcrypt", "user32", "comctl32", "gdi32", "kernel32", "shell32", "winhttp", "ole32", "dwmapi", "advapi32", "shlwapi", "uxtheme", "uuid"]
         }
     }
 }

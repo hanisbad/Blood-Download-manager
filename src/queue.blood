@@ -6,15 +6,10 @@ priv struct App {
     root: str
     view: View
     session_folder: str = ""
-    active: u64 = 0
-    next_job: u64 = 0
-    removing: bool = false
+    removing: Set<u64> = Set.new<u64>()
+    updates: UpdateState = UpdateState {}
     closing: bool = false
     save_failed: bool = false
-    last_tick: u64 = 0
-    last_bytes: u64 = 0
-    speed: u64 = 0
-    sampled: bool = false
 }
 
 priv fn load_library(path: str, folder: str) -> Library needs { std.sys.Fs } {
@@ -148,15 +143,26 @@ priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
     }
 }
 
-priv fn pause(mut job: Job, m: Meter) {
+priv fn pause(mut job: Job, m: Vec<std.sync.Shared<Work>>) {
     if job.state == "Downloading" {
         job.state = "Pausing"
-        m.stop.store(true, .Release)
+        for entry in m.view_linear() {
+            if (entry.with { task => task.job.id }) == job.id {
+                entry.with { task => task.meter.stop.store(true, .Release) }
+                break
+            }
+        }
     } else if job.state == "Queued" { job.state = "Paused" }
 }
 
-priv fn pause_all(mut a: App, m: Meter) {
-    for job in mut a.lib.jobs { pause(mut job, m) }
+priv fn pause_all(mut a: App, m: Vec<std.sync.Shared<Work>>) {
+    for entry in m.view_linear() {
+        entry.with { task => task.meter.stop.store(true,.Release) }
+    }
+    for job in mut a.lib.jobs {
+        if job.state == "Downloading" { job.state = "Pausing" }
+        else if job.state == "Queued" { job.state = "Paused" }
+    }
 }
 
 priv fn remove(mut lib: Library, index: u64) needs { Disk } {
@@ -164,7 +170,7 @@ priv fn remove(mut lib: Library, index: u64) needs { Disk } {
     if old.id != 0 && old.state != "Finished" { discard_parts(old) }
 }
 
-priv fn row_action(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell } {
+priv fn row_action(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, Shell } {
     let index = selected(a.view)
     if index >= a.lib.jobs.len() { return }
     let w = a.view.w
@@ -183,17 +189,12 @@ priv fn row_action(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell } {
             notice(w,2,a.lib.jobs[index].id,"Remove download?","$name\n\n${tr(w,"This will remove the queue entry and delete its partial download.")}","Remove")
             return
         }
-        if a.lib.jobs[index].id == a.active {
-            a.removing = true
-            pause(mut a.lib.jobs[index], m)
-        } else {
-            remove(mut a.lib, index)
-        }
+        remove(mut a.lib, index)
         Win.focus(Win.ctrl(w, 121))
     }
 }
 
-priv fn act(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell, Gdi, Registry, Bridge, std.sys.Env, std.sys.Fs } {
+priv fn act(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, Shell, Gdi, Registry, Bridge, std.sys.Env, std.sys.Fs } {
     let w = a.view.w
     if notice_kind(w) != 0 && (id < 165 || id > 167) {
         if id == 381 || id == 382 { decide(mut a,id == 381,m) }
@@ -309,8 +310,8 @@ priv fn act(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell, Gdi, Regist
         }
         136 => toggle_liquid(w, mut a.lib)
         109 => {
-            if locale(w) == 0 { inform(w,"Blood Download Manager 0.6","Free and open source under the MIT license. Built in Blood for Windows.\n\nCtrl+N   Add URL       Ctrl+B   Add multiple links\nCtrl+F    Find               Ctrl+E   Browse files\nCtrl+,     Options          Del        Remove from list") }
-            else { inform(w,"Blood Download Manager 0.6","${tr(w,"Free and open source under the MIT license. Built in Blood for Windows.")}\n\nCtrl+N   ${tr(w,"Add URL")}       Ctrl+B   ${tr(w,"Add multiple links")}\nCtrl+F    ${tr(w,"Find")}       Ctrl+E   ${tr(w,"Files")}\nCtrl+,     ${tr(w,"Options")}       Del   ${tr(w,"Delete from list")}") }
+            if locale(w) == 0 { inform(w,"Blood Download Manager ${app_version()}","Free and open source under the MIT license. Built in Blood for Windows.\n\nCtrl+N   Add URL       Ctrl+B   Add multiple links\nCtrl+F    Find               Ctrl+E   Browse files\nCtrl+,     Options          Del        Remove from list") }
+            else { inform(w,"Blood Download Manager ${app_version()}","${tr(w,"Free and open source under the MIT license. Built in Blood for Windows.")}\n\nCtrl+N   ${tr(w,"Add URL")}       Ctrl+B   ${tr(w,"Add multiple links")}\nCtrl+F    ${tr(w,"Find")}       Ctrl+E   ${tr(w,"Files")}\nCtrl+,     ${tr(w,"Options")}       Del   ${tr(w,"Delete from list")}") }
             return
         }
         119 => { connect_chrome(w)
@@ -374,44 +375,86 @@ priv fn act(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell, Gdi, Regist
     persist(mut a)
 }
 
-priv struct Work { job: Job, limit: u64 }
+// Each request has an independent stop flag, counters and immutable job snapshot.
+// Only the UI thread edits the library, keyed by job ID even if rows move.
+priv struct Work { job: Job, origin: str, limit: u64, meter: Meter }
 
 @derive(Copy)
-priv struct Report { result: Outcome, elapsed: u64 }
+priv struct Report { id: u64, result: Outcome, elapsed: u64 }
 
-priv fn schedule(mut a: App, m: Meter, work: std.sync.Channel<Work>) needs { Native, Win, std.sys.Fs } {
-    if a.closing || a.active != 0 { return }
-    let priority = false
-    if a.next_job != 0 {
-        for candidate in a.lib.jobs {
-            if candidate.id == a.next_job && candidate.state == "Queued" { priority = true }
-        }
-    }
-    for job in mut a.lib.jobs {
-        if job.state != "Queued" || (priority && job.id != a.next_job) { continue }
-        a.next_job = 0
-        job.state = "Downloading"
-        a.active = job.id
-        reset(m)
-        m.limit_bps.store(a.lib.speed_kb * 1000, .Release)
-        a.last_tick = Native.ticks()
-        a.last_bytes = 0
-        a.sampled = false
-        a.view.samples.clear()
-        a.speed = 0
-        let _ = work.send(Work { job: job.clone(), limit: a.lib.limit })
-        let _ = Win.timer(a.view.w, 1, 200, 0)
-        break
-    }
-    if a.active != 0 { persist(mut a) }
+priv struct Live {
+    last_tick: u64 = 0
+    last_bytes: u64 = 0
+    speed: u64 = 0
+    sampled: bool = false
+    phase: str = ""
 }
 
-priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
+priv fn share_limit(m: Vec<std.sync.Shared<Work>>, kb: u64) {
+    if m.is_empty_linear() { return }
+    let rate = if kb == 0 { 0u64 } else { std.num.max(1u64,kb * 1000 / m.len_linear()) }
+    let counts = Map.new<str,u64>()
+    for entry in m.view_linear() {
+        let key = entry.with { task => task.origin.clone() }
+        let n = counts.get(key) ?? 0
+        counts.insert(move key,n+1)
+    }
+    for entry in m.view_linear() {
+        entry.with { task =>
+            task.meter.limit_bps.store(rate,.Release)
+            task.meter.same_origin.store(counts.get(task.origin) ?? 1,.Release)
+        }
+    }
+}
+
+priv fn schedule(mut a: App, mut m: Vec<std.sync.Shared<Work>>, work: std.sync.Channel<std.sync.Shared<Work>>)
+    needs { Native, Win } {
+    if a.closing { return }
+    let previous = m.len_linear()
+    for job in mut a.lib.jobs {
+        if job.state != "Queued" { continue }
+        job.state = "Downloading"
+        a.view.live.insert(job.id,Live { last_tick: Native.ticks() })
+        let origin = if endpoint(job.url) is .Some(ep) { origin_key(ep) } else { "" }
+        m.push_linear(std.sync.Shared.new(Work { job: job.clone(), origin, limit: a.lib.limit, meter: new_meter() }))
+    }
+    if m.len_linear() == previous { return }
+    share_limit(m,a.lib.speed_kb)
+    for i in previous..m.len_linear() {
+        // This unbounded channel stays open until the UI exits.
+        if work.send(m.view_linear()[i].share()) is .Err(e) {
+            match move e {
+                .Closed(item) | .Full(item) => std.sync.Shared.release(move item)
+            }
+        }
+    }
+    if previous == 0 {
+        a.view.samples.clear()
+        let _ = Win.timer(a.view.w, 1, 200, 0)
+    }
+}
+
+priv fn focus_job(a: App) -> u64 needs { Win } {
+    if a.view.live.is_empty() { return 0 }
+    let index = selected(a.view)
+    if index < a.lib.jobs.len() && a.view.live.contains(a.lib.jobs[index].id) { return a.lib.jobs[index].id }
+    a.view.live.keys_view()[0]
+}
+
+priv fn show_progress(v: View, job: Job, m: Vec<std.sync.Shared<Work>>) needs { Win } {
+    for entry in m.view_linear() {
+        if (entry.with { task => task.job.id }) == job.id {
+            entry.with { task => live_details(v, job, task.meter) }
+            break
+        }
+    }
+}
+
+priv fn refresh(mut a: App, m: Vec<std.sync.Shared<Work>>) needs { Win, Gdi } {
     if notice_kind(a.view.w) != 0 { return }
     if a.view.page != 0 { settings_content(a)
         return }
-    a.view.transfer_note = if a.active != 0 { transfer_phase(a.view.w,m) } else { "" }
-    listing(mut a.view, a.lib, a.speed, a.active != 0, a.session_folder)
+    listing(mut a.view, a.lib, a.session_folder)
     if desk(a.view) {
         let w = a.view.w
         let count = a.view.visible.len()
@@ -421,7 +464,7 @@ priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
         let i = selected(a.view)
         if a.save_failed { label(w,124,"Could not save the queue") }
         else if a.view.prompt != 0 { label(w,124,"Waiting for folder") }
-        else if a.active != 0 { desk_status(w,a.speed,a.view.transfer_note) }
+        else if !a.view.live.is_empty() { desk_status(a.view) }
         else if i < total && a.lib.jobs[i].state == "Failed" { label(w,124,a.lib.jobs[i].detail) }
         else if !a.view.query.is_empty() { label(w,124,if locale(w) == 0 { "Search: ${a.view.query}   ·   Esc to clear" } else { "${tr(w,"Search")}: ${a.view.query}   ·   Esc" }) }
         else { label(w,124,"") }
@@ -434,19 +477,20 @@ priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
     let stopping = false
     let level: u64 = 0
     let index = selected(a.view)
-    if a.active == 0 {
+    let focus = focus_job(a)
+    if a.view.live.is_empty() {
         let note = if index < a.lib.jobs.len() { a.lib.jobs[index].detail.clone() } else { "" }
         label(a.view.w, 124, note)
     }
     for i in a.view.first_job..a.lib.jobs.len() {
         let job = a.lib.jobs[i]
-        if job.id == a.active {
-            live_details(a.view, job, m)
+        if job.id == focus {
+            show_progress(a.view,job,m)
             level = progress(job.done, job.total)
         }
         match job.state {
             "Queued" => queued += 1
-            "Paused" => { if a.active == 0 && (paused == 0 || index == i) { level = progress(job.done, job.total) }
+            "Paused" => { if a.view.live.is_empty() && (paused == 0 || index == i) { level = progress(job.done, job.total) }
                 paused += 1 }
             "Finished" => finished += 1
             "Failed" => failed += 1
@@ -457,7 +501,7 @@ priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
     let status = "Ready"
     if a.save_failed { status = "Could not save the queue" }
     else if stopping { status = "Pausing…" }
-    else if a.active != 0 {
+    else if !a.view.live.is_empty() {
         status = if queued > 0 { "Downloading  ·  $queued queued" } else { "Downloading" }
     } else if a.view.prompt != 0 { status = "Waiting for folder" }
     else if a.view.files {
@@ -475,82 +519,150 @@ priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
         else if status.ends_with(" finished") { status = "$finished ${tr(a.view.w,"Finished")}" }
     }
     label(a.view.w, 125, status)
-    let pose: u64 = if a.active != 0 { 1 } else if paused > 0 { 2 } else if finished > 0 && failed == 0 { 3 } else { 0 }
+    let pose: u64 = if !a.view.live.is_empty() { 1 } else if paused > 0 { 2 } else if finished > 0 && failed == 0 { 3 } else { 0 }
     courier_state(mut a.view, pose, level, liquid_enabled(a.view.w, a.lib))
 }
 
-priv fn tick(mut a: App, m: Meter, results: std.sync.Channel<Report>) needs { Native, Win, Disk, std.sys.Fs } {
-    if a.active == 0 { return }
-    let verdict = results.try_recv()
-    let done = m.done.load(.Acquire)
-    let total = m.total.load(.Acquire)
-    let now = Native.ticks()
-    let prior = std.num.max(a.last_bytes, m.reused.load(.Acquire))
-    if now > a.last_tick && done >= prior {
-        let sample = (done - prior) * 1000 / (now - a.last_tick)
-        a.speed = if !a.sampled { sample } else { (a.speed * 2 + sample) / 3 }
-        a.sampled = true
+priv fn sample(mut job: Job, mut live: Live, meter: Meter, now: u64, w: u64) needs { Win } {
+    let done = meter.done.load(.Acquire)
+    let prior = std.num.max(live.last_bytes, meter.reused.load(.Acquire))
+    if now > live.last_tick && done >= prior {
+        let rate = (done - prior) * 1000 / (now - live.last_tick)
+        live.speed = if !live.sampled { rate } else { (live.speed * 2 + rate) / 3 }
+        live.sampled = true
+        live.last_bytes = done
+        live.last_tick = now
     }
-    a.last_bytes = done
-    a.last_tick = now
-    for i in 0..a.lib.jobs.len() {
-        if a.lib.jobs[i].id != a.active { continue }
-        if m.lanes.load(.Acquire) > 0 {
-            a.lib.jobs[i].done = done
-            a.lib.jobs[i].total = total
-            a.lib.jobs[i].peers = m.peers.load(.Acquire)
-            a.lib.jobs[i].upload = m.upload.load(.Acquire)
-        }
-        if verdict is .Ok(report) {
-            let result = report.result
-            if m.lanes.load(.Acquire) > 0 {
-                if m.reused.load(.Acquire) == 0 { a.lib.jobs[i].elapsed_ms = 0 }
-                a.lib.jobs[i].elapsed_ms += report.elapsed
-            }
-            a.active = 0
-            a.speed = 0
-            a.sampled = false
-            Win.stop_timer(a.view.w, 1)
-            if a.removing {
-                remove(mut a.lib, i)
-                a.removing = false
-            } else if result == .Complete {
-                if a.lib.sound { Win.chime(64) }
-                a.lib.jobs[i].state = "Finished"
-                a.lib.jobs[i].total = done
-                a.lib.jobs[i].detail = "Average ${average_speed(a.lib.jobs[i])}   ·   ${duration(a.lib.jobs[i].elapsed_ms)}"
-                a.lib.jobs[i].url = ""
-            } else if result == .Paused {
-                a.lib.jobs[i].state = "Paused"
-                if a.lib.jobs[i].bt_id.is_empty() && !exists(journal_path(a.lib.jobs[i])) {
-                    a.lib.jobs[i].done = 0
-                    a.lib.jobs[i].total = 0
-                    a.lib.jobs[i].detail = "This server restarts downloads from the beginning."
-                }
-            } else {
-                a.lib.jobs[i].state = "Failed"
-                a.lib.jobs[i].detail = reason(result)
-            }
-            persist(mut a)
-        } else {
-            update_progress(mut a.view, i, a.lib.jobs[i], a.speed, m, liquid_enabled(a.view.w, a.lib))
-        }
-        break
+    live.phase = transfer_phase(w,meter)
+    if meter.lanes.load(.Acquire) > 0 {
+        job.done = done
+        job.total = meter.total.load(.Acquire)
+        job.peers = meter.peers.load(.Acquire)
+        job.upload = meter.upload.load(.Acquire)
     }
 }
 
-priv fn worker(w: u64, work: std.sync.Channel<Work>, results: std.sync.Channel<Report>, m: Meter)
-    needs { Native, Http, Events, Disk, std.sys.Fs, std.tasks.Tasks } {
+priv fn finish(mut a: App, i: u64, report: Report, meter: Meter) needs { Win, Disk } {
+    if a.removing.remove(report.id) {
+        remove(mut a.lib,i)
+        return
+    }
+    if meter.lanes.load(.Acquire) > 0 {
+        if meter.reused.load(.Acquire) == 0 { a.lib.jobs[i].elapsed_ms = 0 }
+        a.lib.jobs[i].elapsed_ms += report.elapsed
+    }
+    if report.result == .Complete {
+        if a.lib.sound { Win.chime(64) }
+        a.lib.jobs[i].state = "Finished"
+        a.lib.jobs[i].total = a.lib.jobs[i].done
+        a.lib.jobs[i].detail = "Average ${average_speed(a.lib.jobs[i])}   ·   ${duration(a.lib.jobs[i].elapsed_ms)}"
+        a.lib.jobs[i].url = ""
+    } else if report.result == .Paused {
+        a.lib.jobs[i].state = "Paused"
+        if a.lib.jobs[i].bt_id.is_empty() && !exists(journal_path(a.lib.jobs[i])) {
+            a.lib.jobs[i].done = 0
+            a.lib.jobs[i].total = 0
+            a.lib.jobs[i].detail = "This server restarts downloads from the beginning."
+        }
+    } else {
+        a.lib.jobs[i].state = "Failed"
+        a.lib.jobs[i].detail = reason(report.result)
+    }
+}
+
+// Collect all available reports before refreshing, including out-of-order finishes.
+priv fn tick(mut a: App, mut m: Vec<std.sync.Shared<Work>>, results: std.sync.Channel<Report>) -> bool
+    needs { Native, Win, Disk, std.sys.Fs } {
+    if m.is_empty_linear() { return false }
+    let reports = Map.new<u64,Report>()
+    while true {
+        let .Ok(report) = results.try_recv() else { break }
+        reports.insert(report.id,report)
+    }
+    let slots = Map.with_capacity<u64,u64>(m.len_linear())
+    for k in 0..m.len_linear() {
+        let id = m.view_linear()[k].with { task => task.job.id }
+        slots.insert(id,k)
+    }
+    let now = Native.ticks()
+    let focus = focus_job(a)
+    let i = a.lib.jobs.len()
+    // Removing a row can only shift indices we have already visited.
+    while i > 0 {
+        i -= 1
+        let id = a.lib.jobs[i].id
+        let .Some(k) = slots.get_cloned(id) else { continue }
+        let live = a.view.live.get(id) ?? Live {}
+        m.view_linear()[k].with { task => sample(mut a.lib.jobs[i],mut live,task.meter,now,a.view.w) }
+        if reports.get_view(id) is .Some(report) {
+            let _ = a.view.live.remove(id)
+            m.view_linear()[k].with { task => finish(mut a,i,report,task.meter) }
+        } else {
+            a.view.live.insert(id,move live)
+            if reports.is_empty() {
+                update_progress(mut a.view,i,a.lib.jobs[i],focus == id)
+                if focus == id && !desk(a.view) && a.view.page == 0 {
+                    show_progress(a.view,a.lib.jobs[i],m)
+                    courier_state(mut a.view,1,progress(a.lib.jobs[i].done,a.lib.jobs[i].total),liquid_enabled(a.view.w,a.lib))
+                }
+            }
+        }
+    }
+    if reports.is_empty() {
+        update_summary(mut a.view)
+        return false
+    }
+    let k = m.len_linear()
+    while k > 0 {
+        k -= 1
+        let id = m.view_linear()[k].with { task => task.job.id }
+        if reports.contains(id) {
+            if m.try_remove(k) is .Some(entry) { std.sync.Shared.release(move entry) }
+        }
+    }
+    if m.is_empty_linear() { Win.stop_timer(a.view.w,1) }
+    else { share_limit(m,a.lib.speed_kb) }
+    persist(mut a)
+    true
+}
+
+// WinHTTP waits are native blocking calls. Give simultaneous downloads their
+// own I/O threads, independent of the number of CPU task slots. One persistent
+// worker keeps connection reuse for the next job, even if Windows is out of
+// threads. Extra workers release their transport and stack after a quiet spell.
+priv linear struct Worker {
+    w: u64
+    work: std.sync.Receiver<std.sync.Shared<Work>>
+    results: std.sync.Sink<Report>
+    persistent: bool = false
+}
+
+priv fn release_worker(move worker: Worker) {
+    let Worker { w: _, work, results, persistent: _ } = move worker
+    std.sync.Receiver.release(move work)
+    std.sync.Sink.release(move results)
+}
+
+priv fn serve(move pool: Worker) needs { Native, Http, Events, Disk, std.sys.Fs, std.tasks.Tasks } {
     let t = Transport {}
     defer close_transport(t)
     while true {
-        let entry = try work.recv()
-        let .Ok(job) = move entry else { break }
-        let start = std.perf.now_ns()
-        let result = download(mut t, job.job, m, job.limit)
-        let elapsed = std.num.max(1u64, (std.perf.now_ns() - start) / 1000000)
-        let _ = results.send(Report { result, elapsed })
-        // Do not make a queue of small files wait for a 200 ms repaint timer.
-        Native.post(w, 0x8005, job.job.id, 0)
+        let entry = pool.work.recv_timeout(30000000000)
+        let item = match move entry {
+            .Ok(job) => move job
+            .Err(.Timeout) => { if pool.persistent { continue }
+                break }
+            .Err(.Closed) => break
+        }
+        let report = item.with { task =>
+            let start = std.perf.now_ns()
+            let result = download(mut t, task.job, task.meter, task.limit)
+            let elapsed = std.num.max(1u64, (std.perf.now_ns() - start) / 1000000)
+            Report { id: task.job.id, result, elapsed }
+        }
+        std.sync.Shared.release(move item)
+        let _ = pool.results.send(report)
+        Native.post(pool.w, 0x8005, report.id, 0)
     }
+    release_worker(move pool)
 }

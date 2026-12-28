@@ -123,6 +123,8 @@ priv extern service Win {
     fn prop(w: u64, @ptr key: [u16]) -> u64 = "GetPropW"
     fn remove_prop(w: u64, @ptr key: [u16]) -> u64 = "RemovePropW"
     fn minimized(w: u64) -> i32 = "IsIconic"
+    fn drag_file(list: u64, @ptr path: [u16]) = "bdm_drag_file"
+    fn captured() -> u64 = "GetCapture"
     fn capture(w: u64) = "SetCapture"
     fn release_mouse() = "ReleaseCapture"
     fn icon(instance: u64, resource: u64) -> u64 = "LoadIconW"

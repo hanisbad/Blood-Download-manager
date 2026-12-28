@@ -40,7 +40,7 @@ priv fn save_key(d: u64, msg: Message) -> bool needs { Win } {
         let next = Win.tab(d,Win.focused(),if Win.key(16) < 0 { 1 } else { 0 })
         if next != 0 { Win.focus(next) }
     } else if msg.a == 13 {
-        if id == 191 || id == 193 || id == 195 || id == 197 {
+        if id == 191 || id == 193 || id == 195 || id == 197 || id == 395 || id == 396 {
             let _ = Win.send(msg.window,0xf5,0,0)
         } else { save_command(d,194) }
     } else if msg.a == 65 && Win.key(17) < 0 && (id == 190 || id == 196 || id == 198) {
@@ -79,6 +79,8 @@ priv fn translate_save(d: u64, index: u64) needs { Win } {
     label(d,193,"Cancel")
     label(d,194,"Start Download")
     label(d,195,"Download Later")
+    label(d,395,"Details")
+    label(d,396,"Close")
     save_category(d,Win.number(Win.ctrl(d,197),-21))
 }
 
@@ -88,8 +90,8 @@ priv fn save_button(d: u64, id: i32, font: u64) needs { Win } {
 }
 
 priv fn make_save(v: View) -> u64 needs { Win } {
-    let d = Win.create(1,wide("BloodDM.FileInfo.v1"),wide(""),0x82c80000,
-        0,0,scale(630),scale(300),v.w,0,Win.module(0),0)
+    let d = Win.create(0,wide("BloodDM.FileInfo.v1"),wide(""),0x82080000,
+        0,0,scale(510),scale(164),v.w,0,Win.module(0),0)
     if d == 0 { return 0 }
     if Win.set_prop(v.w,wide("SaveDialog"),d) == 0 { Win.destroy(d)
         return 0 }
@@ -109,16 +111,17 @@ priv fn make_save(v: View) -> u64 needs { Win } {
     let _ = Win.send(note,197,180,0)
     let _ = control(d,394,"STATIC",0x8d,"",v.fonts[4])
     let _ = control(d,199,"STATIC",0x8d,"",v.fonts[4])
+    save_button(d,395,v.fonts[4])
     save_button(d,195,font)
     save_button(d,194,v.fonts[1])
     save_button(d,193,font)
+    save_button(d,396,font)
     d
 }
 
-// Measure the real non-client frame; caption heights vary by Windows theme.
+// Keep the destination and actions visible. Secondary fields are still
+// native controls and retain their values while Details is collapsed.
 priv fn position_save(w: u64, d: u64) needs { Win } {
-    let bounds = Rect {}
-    Win.bounds(d,mut bounds)
     let owner = Rect {}
     Win.bounds(w,mut owner)
     let info = Vec.filled<i32>(10,0)
@@ -126,48 +129,78 @@ priv fn position_save(w: u64, d: u64) needs { Win } {
     info[7] = Win.metric(0)
     info[8] = Win.metric(1)
     let _ = Win.monitor_info(Win.monitor(w,2),mut info.items.slice_mut(0,10))
-    let width = std.num.min(info[7]-info[5],scale(630)+bounds.right-bounds.left-client(d).right)
-    let height = scale(268)+bounds.bottom-bounds.top-client(d).bottom
-    let x = std.num.max(info[5],std.num.min(info[7]-width,(owner.left+owner.right-width)/2))
-    let y = std.num.max(info[6],std.num.min(info[8]-height,(owner.top+owner.bottom-height)/2))
+    let expanded = Win.prop(d,wide("Details")) != 0
+    let width = std.num.min(info[7]-info[5],scale(if locale(d) == 0 { 510 } else { 565 }))
+    let error = Win.text_length(Win.ctrl(d,199)) != 0
+    let height = scale(if expanded { 272 } else { 164 }) + if error { scale(20) } else { 0 }
+    let bounds = Rect {}
+    Win.bounds(d,mut bounds)
+    let x = if Win.visible(d) != 0 { bounds.left } else { (owner.left+owner.right-width)/2 }
+    let y = if Win.visible(d) != 0 { bounds.top } else { (owner.top+owner.bottom-scale(164))/2 }
+    x = std.num.max(info[5],std.num.min(info[7]-width,x))
+    y = std.num.max(info[6],std.num.min(info[8]-height,y))
     Win.place(d,0,x,y,width,height,0x14)
-    let right = client(d).right-scale(18)
-    let left = scale(111)
-    let field = right-left-scale(92)
-    for i in 0..4 {
-        let top = scale(if i == 3 { 159 } else { 15+i.to_i32()*40 })
-        place(d,390+i.to_i32(),scale(6),top,left-scale(17),scale(32))
+    let right = client(d).right-scale(15)
+    let left = scale(if locale(d) == 0 { 93 } else { 112 })
+    let field = right-left
+    place(d,394,scale(15),scale(5),right-scale(50),scale(39))
+    place(d,396,right-scale(28),scale(9),scale(28),scale(28))
+    place(d,392,scale(12),scale(48),left-scale(22),scale(30))
+    place(d,190,left+scale(8),scale(53),field-scale(99),scale(20))
+    place(d,191,right-scale(76),scale(48),scale(76),scale(30))
+    place(d,192,left,scale(81),field,scale(24))
+    for id in [390u64,391,393,196,197,198] { show(d,id.to_i32(),expanded) }
+    if expanded {
+        for i in 0..3 {
+            let top = scale(110+i.to_i32()*36)
+            place(d,if i == 2 { 393 } else { 390+i.to_i32() },scale(8),top,left-scale(18),scale(30))
+            if i == 1 { place(d,197,left,top,field,scale(30)) }
+            else { place(d,196+i.to_i32(),left+scale(8),top+scale(5),field-scale(16),scale(20)) }
+        }
     }
-    place(d,196,left+scale(9),scale(21),field-scale(18),scale(20))
-    place(d,197,left,scale(55),std.num.min(field,scale(240)),scale(32))
-    place(d,190,left+scale(9),scale(101),field-scale(66),scale(20))
-    place(d,191,left+field-scale(40),scale(95),scale(40),scale(32))
-    place(d,192,left,scale(128),right-left,scale(29))
-    place(d,198,left+scale(9),scale(165),field-scale(18),scale(20))
-    place(d,394,left+field+scale(6),scale(20),scale(86),scale(98))
-    place(d,199,left,scale(193),right-left,scale(22))
-    let gap = scale(10)
-    let start = std.num.max(scale(14),std.num.min(left,right-scale(464)))
-    let button = (right-start-scale(106)-2*gap)/2
-    place(d,195,start,scale(216),button,scale(36))
-    place(d,194,start+button+gap,scale(216),button,scale(36))
-    place(d,193,start+2*(button+gap),scale(216),scale(106),scale(36))
+    let bottom = height-scale(46)
+    show(d,199,error)
+    if error { place(d,199,left,bottom-scale(26),field,scale(21)) }
+    let gap = scale(8)
+    let cancel = scale(78)
+    let button = (field-cancel-2*gap)/2
+    place(d,395,scale(12),bottom,left-scale(18),scale(32))
+    place(d,195,left,bottom,button,scale(32))
+    place(d,194,left+button+gap,bottom,button,scale(32))
+    place(d,193,right-cancel,bottom,cancel,scale(32))
+    let _ = Win.redraw(d,client(d),0,0x85)
+}
+
+priv fn save_palette(d: u64) -> Palette needs { Win, Gdi } {
+    let p = palette(d)
+    if Win.number(d,-21) == 0 && Win.prop(d,wide("Light")) == 0 {
+        p.bg = 0x373432
+        p.soft = 0x494542
+        p.hover = 0x56514d
+        p.edge = p.soft
+        p.ink = 0xfaf9f9
+        p.sub = 0xddd8d5
+        if Win.prop(d,wide("Neutral")) == 0 { p.alert = 0x9c9aff }
+    }
+    p
 }
 
 priv fn save_background(d: u64, dc: u64) needs { Win, Gdi } {
-    let p = palette(d)
+    let p = save_palette(d)
     let r = client(d)
     fill(dc,r,p.bg)
-    for i in [196u64,190,198] {
-        let top = scale(if i == 196 { 15 } else if i == 190 { 95 } else { 159 })
+    let left = scale(if locale(d) == 0 { 93 } else { 112 })
+    for i in [190u64,196,198] {
+        if i != 190 && Win.prop(d,wide("Details")) == 0 { continue }
+        let top = scale(if i == 190 { 48 } else if i == 196 { 110 } else { 182 })
         let edge = if Win.focused() == Win.ctrl(d,i.to_i32()) { p.alert } else { p.edge }
-        let right = r.right-scale(110)-if i == 190 { scale(48) } else { 0 }
-        round_box(dc,box(scale(111),top,right-scale(111),scale(32)),scale(5),p.soft,edge)
+        let right = r.right-scale(15)-if i == 190 { scale(83) } else { 0 }
+        round_box(dc,box(left,top,right-left,scale(30)),scale(5),p.soft,edge)
     }
 }
 
 priv fn save_checkbox(w: u64, dc: u64) needs { Win, Gdi } {
-    let p = palette(Win.parent(w))
+    let p = save_palette(Win.parent(w))
     let r = client(w)
     let checked = Win.send(w, 0xf0, 0, 0) == 1
     let d = scale(14)
@@ -182,7 +215,7 @@ priv fn save_checkbox(w: u64, dc: u64) needs { Win, Gdi } {
 }
 
 priv fn save_item(d: u64, item: DrawItem) needs { Win, Gdi } {
-    let p = palette(d)
+    let p = save_palette(d)
     let dc = item.dc
     let r = client(item.window)
     let font = Win.send(item.window,49,0,0)
@@ -190,8 +223,22 @@ priv fn save_item(d: u64, item: DrawItem) needs { Win, Gdi } {
     let title = caption(item.window)
     fill(dc,r,p.bg)
     if id == 394 {
-        file_art(dc,d,caption(Win.ctrl(d,190)),(r.right-scale(46))/2,scale(9),scale(46),Win.prop(d,wide("Neutral")) != 0)
-        draw_text(dc,font,box(0,scale(60),r.right,scale(24)),title,p.ink,1)
+        let path = caption(Win.ctrl(d,190))
+        file_art(dc,d,path,0,scale(5),scale(29),Win.prop(d,wide("Neutral")) != 0)
+        let room = if title.is_empty() { 0 } else { scale(86) }
+        draw_text(dc,Win.send(Win.ctrl(d,194),49,0,0),box(scale(38),0,r.right-room-scale(42),r.bottom),
+            destination_name(path),p.ink,0)
+        if room > 0 { draw_text(dc,font,box(r.right-room,0,room,r.bottom),title,p.sub,2) }
+    } else if id == 395 || id == 396 {
+        let hot = item.state & 1 != 0 || Win.prop(item.window,wide("Hot")) != 0
+        if hot { round_box(dc,r,scale(4),p.hover,p.hover) }
+        if id == 396 { glyph(dc,r,0xe711,12,p.sub) }
+        else {
+            draw_text(dc,font,box(scale(4),0,r.right-scale(23),r.bottom),title,p.sub,0)
+            glyph(dc,box(r.right-scale(20),0,scale(18),r.bottom),
+                if Win.prop(d,wide("Details")) == 0 { 0xe70d } else { 0xe70e },10,p.sub)
+        }
+        if item.state & 16 != 0 { Gdi.focus(dc,r) }
     } else if id == 199 { draw_text(dc,font,r,title,p.alert,0) }
     else if id >= 390 { draw_text(dc,font,r,title,p.sub,2) }
     else {
@@ -204,7 +251,7 @@ priv fn save_item(d: u64, item: DrawItem) needs { Win, Gdi } {
             draw_text(dc,font,box(scale(9),0,r.right-scale(40),r.bottom),title,p.ink,0)
             glyph(dc,box(r.right-scale(30),0,scale(24),r.bottom),0xe70d,12,p.sub)
         } else {
-            draw_text(dc,font,r,if id == 191 { "…" } else { title },if id == 194 { p.white } else { p.ink },1)
+            draw_text(dc,font,r,title,if id == 194 { p.white } else { p.ink },1)
         }
     }
 }
@@ -213,6 +260,12 @@ priv fn save_item(d: u64, item: DrawItem) needs { Win, Gdi } {
 pub fn save_proc(d: u64, msg: u32, a: u64, b: u64) -> u64 {
     provide { Win, Gdi, std.Unsafe } {
         match msg {
+            0x84 => {
+                let r = Rect {}
+                Win.bounds(d,mut r)
+                if signed_coord(b >> 16)-r.top < scale(44) && signed_coord(b)-r.left < client(d).right-scale(48) { return 2 }
+                Win.def(d,msg,a,b)
+            }
             0x10 => { save_command(d,193)
                 0 }
             0x14 => { buffered_paint(a,client(d)) { dc => save_background(d,dc) }
@@ -220,7 +273,7 @@ pub fn save_proc(d: u64, msg: u32, a: u64, b: u64) -> u64 {
             0x2b => { paint_item(d,std.ffi.Ptr.from_raw<DrawItem>(b).read(),true)
                 1 }
             0x133 | 0x134 | 0x138 => {
-                let p = palette(d)
+                let p = save_palette(d)
                 let bg = if Win.id(b) == 192 { p.bg } else { p.soft }
                 Gdi.color(a,p.ink)
                 Gdi.bg(a,bg)
@@ -232,9 +285,17 @@ pub fn save_proc(d: u64, msg: u32, a: u64, b: u64) -> u64 {
                 let event = a >> 16
                 if event == 0 && (id == 191 || id == 193 || id == 194 || id == 195) {
                     save_command(d,id)
-                } else if id == 197 && event == 0 { category_menu(d) }
+                } else if id == 396 && event == 0 { save_command(d,193) }
+                else if id == 395 && event == 0 {
+                    flag(d,"Details",Win.prop(d,wide("Details")) == 0)
+                    position_save(Win.parent(d),d)
+                }
+                else if id == 197 && event == 0 { category_menu(d) }
                 else if id == 190 && event == 0x300 {
-                    label(d,199,"")
+                    if Win.text_length(Win.ctrl(d,199)) != 0 {
+                        label(d,199,"")
+                        position_save(Win.parent(d),d)
+                    }
                     if Win.prop(d,wide("Override")) == 0 { save_category(d,file_group(caption(b))) }
                     Win.invalidate(Win.ctrl(d,394),0,0)
                 } else if event == 0x100 || event == 0x200 { Win.invalidate(d,0,1) }
@@ -259,11 +320,12 @@ priv fn prompt_folder(mut v: View, lib: Library) needs { Win } {
         received(mut v,lib.jobs.len())
         let _ = Win.set_prop(d,wide("Ticket"),job.id)
         flag(d,"Override",false)
+        flag(d,"Details",false)
         flag(d,"Neutral",lib.neutral)
         flag(d,"Light",!lib.dark)
         flag(d,"Desk",desk(v))
         Win.set_number(d,-21,Win.number(w,-21))
-        let _ = Win.dwm(d,20,Count { value: if lib.dark { 1 } else { 0 } },4)
+        let _ = Win.dwm(d,34,Count { value: 0xfffffffe },4)
         translate_save(d,locale(w))
         Win.set_text(Win.ctrl(d,196),wide(job.url))
         Win.set_text(Win.ctrl(d,198),wide(job.description))
@@ -305,6 +367,7 @@ priv fn destination_folder(path: str, name: str, fallback: str) -> str {
 
 priv fn save_error(d: u64, title: str) needs { Win } {
     label(d,199,title)
+    position_save(Win.parent(d),d)
     Win.focus(Win.ctrl(d,190))
     let _ = Win.send(Win.ctrl(d,190),0xb1,0,std.u64.MAX)
 }

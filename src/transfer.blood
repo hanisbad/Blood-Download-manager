@@ -4,6 +4,7 @@ priv struct Meter {
     upload: std.sync.Atomic<u64>
     peers: std.sync.Atomic<u64>
     stop: std.sync.Atomic<bool>
+    same_origin: std.sync.Atomic<u64>
     backoff: std.sync.Atomic<bool>
     checking: std.sync.Atomic<bool>
     checked: std.sync.Atomic<u64>
@@ -30,6 +31,7 @@ priv fn new_meter() -> Meter {
         upload: std.sync.Atomic.new<u64>(0)
         peers: std.sync.Atomic.new<u64>(0)
         stop: std.sync.Atomic.new(false)
+        same_origin: std.sync.Atomic.new<u64>(1)
         backoff: std.sync.Atomic.new(false)
         checking: std.sync.Atomic.new(false)
         checked: std.sync.Atomic.new<u64>(0)
@@ -49,30 +51,6 @@ priv fn new_meter() -> Meter {
         protocol: std.sync.Atomic.new<u64>(0)
         parts: [std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)]
     }
-}
-
-priv fn reset(m: Meter) {
-    for i in 0..8 { m.parts[i].store(0, .Relaxed) }
-    m.upload.store(0,.Relaxed)
-    m.peers.store(0,.Relaxed)
-    m.stop.store(false, .Release)
-    m.backoff.store(false, .Relaxed)
-    m.checking.store(false, .Relaxed)
-    m.checked.store(0, .Relaxed)
-    m.retry_seconds.store(0, .Relaxed)
-    m.setup.store(0, .Relaxed)
-    m.retries.store(0, .Relaxed)
-    m.writes.store(0, .Relaxed)
-    m.disk_ns.store(0,.Relaxed)
-    m.finish_ns.store(0,.Relaxed)
-    m.limit_bps.store(0, .Relaxed)
-    m.done.store(0, .Relaxed)
-    m.total.store(0, .Relaxed)
-    m.reused.store(0, .Relaxed)
-    m.peak.store(0, .Relaxed)
-    m.sections.store(1, .Relaxed)
-    m.protocol.store(0, .Relaxed)
-    m.lanes.store(0, .Relaxed)
 }
 
 @derive(Copy, Eq)

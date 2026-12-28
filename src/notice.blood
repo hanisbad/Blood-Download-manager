@@ -109,17 +109,23 @@ priv fn missing_record(job: Job) -> bool needs { Disk, Bridge } {
     Bridge.error() == 2
 }
 
-priv fn decide(mut a: App, accept: bool, m: Meter) needs { Win, Shell, Disk, Registry, Bridge, std.sys.Env, std.sys.Fs } {
+priv fn decide(mut a: App, accept: bool, m: Vec<std.sync.Shared<Work>>) needs { Win, Shell, Disk, Registry, Bridge, std.sys.Env, std.sys.Fs } {
     let w = a.view.w
     let kind = notice_kind(w)
     let target = Win.prop(w,wide("DecisionFor"))
     dismiss_notice(a.view)
     if !accept || kind < 2 { return }
+    if kind == 7 {
+        if Shell.open(w,0,wide("https://github.com/hanisbad/Blood-Download-manager/releases/latest"),0,0,1) <= 32 {
+            inform(w,"Could not open GitHub","Visit github.com/hanisbad/Blood-Download-manager/releases in your browser.")
+        }
+        return
+    }
     if kind == 2 {
         for i in 0..a.lib.jobs.len() {
             if a.lib.jobs[i].id != target { continue }
-            if target == a.active {
-                a.removing = true
+            if a.view.live.contains(target) {
+                let _ = a.removing.insert(target)
                 pause(mut a.lib.jobs[i],m)
             } else { remove(mut a.lib,i) }
             break

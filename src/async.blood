@@ -73,6 +73,13 @@ priv fn starting_lanes(size: u64, width: u64, setup_ms: u64, capped: bool) -> u6
     std.num.min(width, 4)
 }
 
+priv fn finishing_soon(size: u64, start: u64, done: u64, elapsed: u64, setup: u64) -> bool {
+    if done <= start || done >= size || elapsed == 0 { return false }
+    let rate = (done-start)/elapsed
+    let window = std.num.min(500u64,std.num.max(50u64,setup))
+    rate > 0 && (size-done)/rate < window
+}
+
 priv fn retry_backoff(attempt: u64) -> u64 {
     let n = std.num.min(attempt, 5u64)
     let base = 100u64 << n
@@ -251,7 +258,11 @@ priv fn pump(mut wire: Wire, src: Source, m: Meter, width: u64, mut j: Journal, 
     // lane's disk while another lane can already accept its next read.
     if src.direct && Events.port(src.file,port,64,1) == 0 { return .Storage }
     let slots: Vec<Slot> = []
-    let initial = std.num.min(width, std.num.max(src.initial_hint, starting_lanes(src.size, width, src.setup_ms, m.limit_bps.load(.Acquire) != 0)))
+    // Several files already provide parallelism. Share the initial range
+    // requests per origin, then let slow transfers grow as capacity frees up.
+    let siblings = m.same_origin.load(.Acquire)
+    let initial = std.num.min(std.num.min(width,std.num.max(1u64,8/siblings)),
+        std.num.max(src.initial_hint, starting_lanes(src.size,width,src.setup_ms,m.limit_bps.load(.Acquire) != 0)))
     let receive_size = if src.direct { if width == 1 { 8388608u64 } else { direct_capacity(src.size,0) } } else { buffer_size(src.size,width) }
     // Keep slot addresses stable. Allocate the receive buffer only when
     // its worker actually gets a range, and reuse it until the last close.
@@ -303,14 +314,15 @@ priv fn pump(mut wire: Wire, src: Source, m: Meter, width: u64, mut j: Journal, 
             check_speed = now + 300
             slow_lanes(mut slots,now,src.setup_ms,mut budget,mut fastest,m)
         }
-        if !throttled && result == .Complete && active_limit < width && now >= ramp.check_at && spare_work(plan) {
+        let ceiling = std.num.min(width,std.num.max(1u64,32/m.same_origin.load(.Acquire)))
+        if !throttled && result == .Complete && active_limit < ceiling && now >= ramp.check_at && spare_work(plan) {
             let blocked = m.limit_bps.load(.Acquire) != 0
             for slot in slots {
                 if slot.retries != 0 { blocked = true
                     break }
             }
             if m.done.load(.Acquire)-previous < (now-began_at)*131072 && grow(mut ramp, now, m.done.load(.Acquire), src.size, active_limit, blocked) {
-                active_limit = std.num.min(width, active_limit * 2)
+                active_limit = std.num.min(ceiling, active_limit * 2)
                 refill = true
             }
         }
@@ -327,9 +339,13 @@ priv fn pump(mut wire: Wire, src: Source, m: Meter, width: u64, mut j: Journal, 
                 // Waiting tickets are never reassigned to another writer.
                 for pass in 0..2 {
                     for slot in mut slots {
-                        if open >= active_limit || result != .Complete { break }
+                        if open >= std.num.min(ceiling,active_limit) || result != .Complete { break }
                         if slot.handle != 0 || slot.io.pending != 0 || slot.retry != (pass == 0) { continue }
                         if !slot.retry && !spare_work(plan) { break }
+                        // Pending and retry ranges still need a request. Avoid
+                        // splitting an open response when it is nearly done.
+                        if !slot.retry && open != 0 && plan.pending.is_empty() &&
+                            finishing_soon(src.size,previous,m.done.load(.Acquire),now-began_at,src.setup_ms) { break }
                         let ready = std.num.max(embargo, slot.cooldown)
                         if now < ready {
                             wake = if wake == 0 { ready } else { std.num.min(wake, ready) }

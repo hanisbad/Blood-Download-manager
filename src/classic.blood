@@ -379,7 +379,8 @@ priv fn desk_data(v: View, lib: Library) needs { Win } {
     }
     if v.preview {
         if !valid { label(w,332,tr(w,"Select a download to see its details.")) }
-        else { preview_job(w,lib.jobs[index],v.transfer_note) }
+        else if v.live.get_view(lib.jobs[index].id) is .Some(live) { preview_job(w,lib.jobs[index],live.phase) }
+        else { preview_job(w,lib.jobs[index],"") }
     }
     set_value(Win.ctrl(w,330),v.order*2+(if v.reverse { 1 } else { 0 }))
     if v.order == 0 { Win.invalidate(Win.ctrl(w,330),0,0) }
@@ -436,10 +437,15 @@ priv fn desk_line(job: Job, rate: u64, phase: str) -> str {
     "${job.name}\t$size\t$state\t$eta\t$speed\t${progress(job.done,job.total)}\t${job.state}\t${desk_size(job.done)}\t${job.folder}\t${category_title(job_category(job))}\t$detail\t$source\t$up\t$peers"
 }
 
-priv fn desk_status(w: u64, speed: u64, phase: str) needs { Win } {
+priv fn desk_status(v: View) needs { Win } {
+    let w = v.w
+    let count = v.live.len()
+    let speed = total_speed(v)
+    let phase = if count == 1 { v.live.values_view()[0].phase.clone() } else { "" }
     if !phase.is_empty() { label(w,124,phase)
         return }
-    let state = tr(w,"1 downloading")
+    let state = if locale(w) == 0 { "$count downloading" } else if count == 1 { tr(w,"1 downloading") }
+        else { "$count ${tr(w,"Downloading")}" }
     label(w,124,if speed == 0 { state } else { "$state, ${desk_rate(speed)}" })
 }
 

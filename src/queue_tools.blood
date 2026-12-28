@@ -127,7 +127,7 @@ priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
     navigate(mut a.view, 0)
 }
 
-priv fn queue_command(mut a: App, id: u64, m: Meter) needs { Win, Disk, std.sys.Fs } {
+priv fn queue_command(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, std.sys.Fs } {
     let w = a.view.w
     if id == 7 || id == 8 {
         // A stopped timer may still have a message in the window queue.

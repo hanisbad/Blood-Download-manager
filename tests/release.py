@@ -67,6 +67,8 @@ def main():
                 "tests/layout_shots.py", "tests/phases.py", "tests/installed.py",
                 "src/peer/loader.c", "src/peer/abi.h", "src/peer/peer.cpp", "src/peer/build.ps1",
                 "locales/generate.mjs", "locales/browser.json"} <= source
+        assert 'fn app_version() -> str { "' + VERSION + '" }' in src.read("src/updates.blood").decode()
+        assert "src/file_drag.c" in source
         assert not list(ROOT.glob("*.blood")), "Blood sources belong in src/"
         modules = {p.relative_to(ROOT).as_posix() for p in (ROOT / "src").rglob("*.blood")}
         assert {name for name in source if name.endswith(".blood")} == modules

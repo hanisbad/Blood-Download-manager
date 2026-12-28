@@ -49,7 +49,7 @@ def dialog():
 
 
 def ctrl(id):
-    return u.GetDlgItem(dialog() if 190 <= id <= 199 or 390 <= id <= 394 else window(), id)
+    return u.GetDlgItem(dialog() if 190 <= id <= 199 or 390 <= id <= 396 else window(), id)
 
 
 def text(id):

@@ -219,3 +219,25 @@ test "new range workers start with disjoint requests of comparable length" {
     }
     assert cursor == 35
 }
+
+test "GitHub updates accept only stable numeric releases and compare components" {
+    assert stable_version("{\"tag_name\":\"v0.10.1\",\"draft\":false,\"prerelease\":false,\"assets\":[]}") == "0.10.1"
+    assert stable_version("{\"tag_name\":\"v1.0.0\",\"draft\":true,\"prerelease\":false}").is_empty()
+    assert stable_version("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":true}").is_empty()
+    assert stable_version("{}").is_empty()
+    assert newer("0.10.0","0.9.9") && newer("1.0.0","0.9.9") && newer("0.6.1","0.6.0")
+    assert !newer("0.6.1","0.6.1") && !newer("0.6.0","0.6.1")
+    for bad in ["1", "1.2", "1.2.3-rc1", "0.7.0/other", "1.2.3.4", "2.01.1", "65536.0.0"] {
+        assert !newer(bad,"0.0.1")
+    }
+    assert update_due(1,0) && update_due(1,2) && !update_due(86400,1) && update_due(86401,1)
+}
+
+test "short tails use the established response and exclude previously saved bytes" {
+    assert finishing_soon(10000000,0,9800000,1000,5)
+    assert !finishing_soon(10000000,0,5000000,1000,5)
+    assert !finishing_soon(10000000,9700000,9800000,1000,5)
+    assert finishing_soon(10000000,0,9000000,1000,200)
+    assert !finishing_soon(10000000,0,9000000,0,200)
+    assert !finishing_soon(10000000,0,0,1000,200)
+}

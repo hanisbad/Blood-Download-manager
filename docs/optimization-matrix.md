@@ -4,35 +4,35 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 
 | Item | Status | Evidence or boundary |
 | --- | --- | --- |
-| 1. Continuous adaptive parallelism | Implemented, measured | A bounded controller grows the active worker set from four when progress is below its hysteresis threshold. `tests/transfers.py` and `tests/large_compare.py` pass. |
-| 2. Dynamic segment splitting | Partial | Fine-grained tickets let a freed worker claim unfinished work. Recursive splitting of an active range is disabled to avoid duplicate writes. |
+| 1. Continuous adaptive parallelism | Implemented, measured | The engine starts with one to eight requests per file. It adds ranges when throughput improves and enough work remains. |
+| 2. Dynamic segment splitting | Partial | A free worker can take the second half of a long span at an unwritten section boundary. Each section has one writer. |
 | 3. Adaptive segment sizes | Implemented, measured | Ticket quantum scales from 1 MiB to 16 MiB by file size. Large fixtures completed with exact hashes. |
 | 4. Endgame acceleration | Gated | Duplicate tail requests are disabled. First-writer-wins hedging needs per-piece hashes and a duplicate-byte budget. |
 | 5. Weighted segment allocation | Partial | Equal boundaries plus work stealing are active. Rate-weighted boundaries are not enabled. |
-| 6. Predictive scheduling | Partial | Measured progress controls worker growth. A finish-time predictor is not enabled. |
+| 6. Predictive scheduling | Partial | The engine estimates remaining time from bytes received in this session and avoids splitting a nearly finished response. Pending ranges and retries still run. |
 | 7. Stalled connection replacement | Implemented, measured | Network callbacks retry the same journal range up to four times. Drop and truncated-response tests pass. |
-| 8. Dynamic range merging | Gated | Merging active ranges would complicate validated offsets and is not needed for the current single-file queue. |
+| 8. Dynamic range merging | Gated | Active ranges retain their validated offsets until each write completes. |
 | 9. Single-stream optimization | Implemented, measured | One worker is used when the caller selects limit 1. The transfer benchmark covers this path. |
-| 10. Per-server learning | Gated | The profile data model exists, but no persistent origin history is written or used yet. |
+| 10. Per-server learning | Implemented | Workers remember recent server throughput and throttling in memory. Profiles expire after five minutes of inactivity. |
 | 11. HTTP/2 multiplexing | Platform-dependent | WinHTTP HTTP/2 is offered through `WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL`. The local HTTP/1.1 fixture reports protocol 0. |
 | 12. HTTP/3/QUIC | Platform-dependent | WinHTTP HTTP/3 is offered where the OS and server support it. No HTTP/3 claim is made for the local fixture. |
 | 13. Protocol benchmarking | Partial, measured | The request path records `WINHTTP_OPTION_HTTP_PROTOCOL_USED` when available. A protocol race is not forced. |
-| 14. Connection pooling | Implemented, measured | One WinHTTP session and connection are reused for the multipart transfer. Cross-job pooling is not used. |
+| 14. Connection pooling | Implemented, measured | Each I/O worker reuses its WinHTTP session and same-origin connection across jobs. Extra workers retire after 30 seconds idle. |
 | 15. TLS session resumption | Platform-dependent | WinHTTP owns TLS reuse inside the session. It depends on the server and OS. |
 | 16. DNS caching | Platform-dependent | Name resolution remains inside WinHTTP. No custom cache is added. |
 | 17. IPv4/IPv6 racing | Platform-dependent | WinHTTP IPv6 fast fallback is enabled. The outcome depends on the host resolver. |
 | 18. Adaptive receive buffers | Implemented, measured | Per-slot buffers are bounded at 128, 256, or 512 KiB by file size and worker count. |
 | 19. Bandwidth-delay-product tuning | Partial | Bounded flight-size helpers are present. Runtime BDP probing is not enabled. |
-| 20. Connection prewarming | Gated | The product keeps one active file and does not prewarm a queued URL without an explicit start. |
-| 21. Asynchronous disk writes | Blocked by safety boundary | Writes use explicit offsets but remain synchronous. This avoids an untested completion-ring race. |
-| 22. Double buffering | Partial | Each active network slot has a reusable receive buffer. A disk write-ahead ring is not enabled. |
+| 20. Connection prewarming | Gated | Requests start after destination approval or explicit resume. |
+| 21. Asynchronous disk writes | Implemented | For eligible large files, a Windows completion port handles both network and disk events. Buffered writes use explicit offsets. |
+| 22. Double buffering | Partial | Small aligned buffers alternate while a write is outstanding. Large buffers wait for write completion before reuse. |
 | 23. Smarter disk flushing | Implemented, measured | Journal and data flushes run on a two-second checkpoint and on pause, failure, and close. |
 | 24. Write coalescing | Implemented, measured | Network callbacks write bounded contiguous blocks at their final offsets. |
 | 25. Memory buffer pooling | Implemented, measured | The slot pool is allocated once per transfer and bounded by 32 slots. |
 | 26. Adaptive application buffer sizes | Implemented, measured | The same bounded buffer policy is selected from size and width. |
 | 27. Reduced memory copying | Partial | Buffers are reused and ranges write directly to their final offsets. WinHTTP still owns one copy. |
 | 28. Storage-aware scheduling | Gated | The queue does not yet classify local storage devices. |
-| 29. Disk backpressure | Implemented, measured | Synchronous `WriteFile` completion naturally stops a slot before its next read. |
+| 29. Disk backpressure | Implemented, measured | Each slot waits for its prior write before submitting another. |
 | 30. Parallel integrity verification | Partial, measured | Optional CLI SHA-256 validation uses Windows CNG with bounded reads. It runs after transfer, not in parallel. |
 | 31. HTTP 429/rate-limit handling | Implemented, measured | 429 and 503 use `Retry-After` plus bounded exponential delay. `tests/retry.py` passes. |
 | 32. Preserve validated ranges | Implemented, measured | The journal retains completed offsets through temporary failures and restarts. |
@@ -47,8 +47,8 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | 41. Multiple independent network paths | Gated | No proxy, VPN, or second path is selected implicitly. |
 | 42. Delta downloads | Gated | No basis file is read without an explicit recipe. |
 | 43. Verified content deduplication | Gated | No local file is reused without an explicit trusted hash recipe. |
-| 44. Concurrent-file downloading | Product policy | The queue intentionally runs one active file so folder prompts, pause, and bandwidth remain predictable. |
-| 45. Dynamic bandwidth allocation across jobs | Product policy | There is no cross-file token bucket while only one file is active. |
+| 44. Concurrent-file downloading | Implemented, measured | All approved files can start together. See [desktop tests and timings](parallel-downloads.md). |
+| 45. Dynamic bandwidth allocation across jobs | Implemented, measured | An optional cap is split across active jobs. Changes to the cap and job count take effect during transfer. |
 
 ## Algorithm ideas
 
@@ -60,10 +60,10 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | D. Weighted work-stealing tickets | Partial. Freed workers steal equal-size queued tickets. |
 | E. Tail insurance | Gated. No speculative duplicate bytes. |
 | F. Range braiding | Gated. Ranges are assigned in journal order for simple recovery. |
-| G. Bounded write-ahead ring | Gated. Current writes are synchronous and bounded. |
+| G. Bounded write-ahead ring | Partial. Direct I/O permits one pending write per lane. |
 | H. Adaptive disk buffers | Partial. Network receive buffers adapt. Disk completion queues do not. |
 | I. Coalesced durability | Implemented, measured. Two-second journals and close-time flushes are active. |
 | J. Protocol micro-race | Partial. WinHTTP advertises and reports supported protocol use. |
 | K. Verified mirror tournament | Gated. Explicit mirrors and hashes are required. |
-| L. Shared bandwidth token bucket | Product policy. Only one active job exists. |
-| M. Compact per-origin profile | Gated. The schema is present, persistent learning is not. |
+| L. Shared bandwidth token bucket | Per-file pacing clocks share a common speed budget. Unused capacity on a slow job is not redistributed until the active set changes. |
+| M. Compact per-origin profile | Per-worker history is kept in memory only. |
