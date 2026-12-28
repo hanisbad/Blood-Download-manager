@@ -1,0 +1,608 @@
+namespace blooddm
+
+priv struct View {
+    w: u64
+    fonts: Vec<u64>
+    classic: bool = true
+    bar: u64 = 0
+    size_filter: u64 = 0
+    tree_hidden: bool = false
+    tree_width: i32 = 178
+    all_open: bool = true
+    unfinished_open: bool = false
+    finished_open: bool = false
+    queues_open: bool = false
+    preview: bool = false
+    transfer_note: str = ""
+    dragging: u64 = 0
+    drag_start: i32 = 0
+    drag_value: i32 = 0
+    files: bool = false
+    location: str = ""
+    filter: u64 = 0
+    category: u64 = 0
+    start_in: u64 = 0
+    stop_in: u64 = 0
+    order: u64 = 0
+    reverse: bool = false
+    prompt: u64 = 0
+    sites: Vec<SiteIcon> = []
+    samples: Vec<u64> = []
+    query: str = ""
+    visible: Vec<u64> = []
+    labels: Vec<str> = []
+    select_new: bool = false
+    menu: u64
+    compact: bool = false
+    full_bounds: Rect = Rect {}
+    compact_bounds: Rect = Rect {}
+    full_maximized: bool = false
+    first_job: u64 = 0
+    page: u64 = 0
+    pressed_remove: bool = false
+    pressed: u64 = 0
+    animating: bool = false
+    water: u64 = 0
+    target: u64 = 0
+    phase: u64 = 0
+}
+
+priv fn control(w: u64, id: i32, cls: str, style: u32, title: str, font: u64) -> u64 needs { Win } {
+    let h = Win.create(0, wide(cls), wide(tr(w,title)), 0x50000000 | style,
+        0, 0, 1, 1, w, id.to_u64(), Win.module(0), 0)
+    remember_message(h,title)
+    let _ = Win.send(h, 48, font, 0)
+    h
+}
+
+priv fn add_button(v: View, id: i32, name: str) needs { Win } {
+    let c = control(v.w, id, "BUTTON", 0x1000b, name, v.fonts[1])
+    let _ = Win.subclass(c, Win.edit_callback().raw(), id.to_u64(), 1)
+}
+
+priv fn add_edit(v: View, id: i32) needs { Win } {
+    let c = control(v.w, id, "EDIT", 0x10080, "", v.fonts[0])
+    let _ = Win.send(c, 197, if id == 103 { 16384 } else { 256 }, 0)
+    let _ = Win.subclass(c, Win.edit_callback().raw(), id.to_u64(), 0)
+}
+
+priv fn add_art(v: View, id: i32) needs { Win } {
+    let _ = control(v.w, id, "STATIC", 0x8d, "", v.fonts[1])
+}
+
+priv fn add_text(v: View, id: i32, text: str, font: u64, align: u32) needs { Win } {
+    let _ = control(v.w, id, "STATIC", 0x8d | align, text, v.fonts[font])
+}
+
+priv fn show(w: u64, id: i32, visible: bool) needs { Win } {
+    let c = Win.ctrl(w, id)
+    if (Win.number(c, -16) & 0x10000000 != 0) != visible { Win.show(c, if visible { 8 } else { 0 }) }
+}
+
+priv fn place(w: u64, id: i32, x: i32, y: i32, width: i32, height: i32) needs { Win } {
+    let child = Win.ctrl(w,id)
+    if child == 0 { return }
+    let batch = Win.prop(w,wide("LayoutBatch"))
+    if batch != 0 {
+        let next = Win.move_child(batch,child,0,x,y,width,height,0x1c)
+        if next == batch { return }
+        if next != 0 { let _ = Win.set_prop(w,wide("LayoutBatch"),next)
+            return }
+        let _ = Win.remove_prop(w,wide("LayoutBatch"))
+    }
+    Win.place(child, 0, x, y, width, height, 0x14)
+}
+
+priv fn fixed(w: u64, id: i32, x: i32, y: i32, width: i32, height: i32) needs { Win } {
+    place(w, id, scale(x), scale(y), scale(width), scale(height))
+}
+
+priv fn build_menu(w: u64) -> u64 needs { Win } {
+    let menu = Win.popup()
+    let tasks = Win.popup()
+    let downloads_menu = Win.popup()
+    let view = Win.popup()
+    let help = Win.popup()
+    Win.append(tasks, 0, 101, menu_text(w,"Add &URL…\tCtrl+N"))
+    Win.append(tasks, 0, 2300, menu_text(w,"Add multiple &links…\tCtrl+B"))
+    Win.append(tasks, 0, 102, menu_text(w,"&Open folder"))
+    Win.append(tasks, 0, 106, menu_text(w,"Change save &folder…"))
+    Win.append(tasks, 0x800, 0, wide(""))
+    Win.append(tasks, 0, 150, menu_text(w,"E&xit"))
+    Win.append(downloads_menu, 0, 115, menu_text(w,"&Resume or retry"))
+    Win.append(downloads_menu, 0, 116, menu_text(w,"&Pause"))
+    Win.append(downloads_menu, 0, 117, menu_text(w,"&Remove from list\tDel"))
+    Win.append(downloads_menu, 0, 113, menu_text(w,"Pause / resume &all"))
+    Win.append(downloads_menu, 0, 114, menu_text(w,"Clear &finished"))
+    Win.append(downloads_menu, 0x800, 0, wide(""))
+    Win.append(downloads_menu, 0, 141, menu_text(w,"1 connection"))
+    Win.append(downloads_menu, 0, 144, menu_text(w,"Up to 4 connections"))
+    Win.append(downloads_menu, 0, 148, menu_text(w,"Up to 8 connections"))
+    Win.append(downloads_menu, 0, 156, menu_text(w,"Up to 16 connections"))
+    Win.append(downloads_menu, 0, 172, menu_text(w,"Up to 32 connections"))
+    Win.append(view, 0, 110, menu_text(w,"&All downloads"))
+    Win.append(view, 0, 111, menu_text(w,"&Unfinished"))
+    Win.append(view, 0, 118, menu_text(w,"&Paused"))
+    Win.append(view, 0, 112, menu_text(w,"&Finished"))
+    Win.append(view, 0, 131, menu_text(w,"Fai&led"))
+    Win.append(view, 0, 240, menu_text(w,"&Files\tCtrl+E"))
+    Win.append(view, 0, 215, menu_text(w,"Queue and file &types…"))
+    separator(view)
+    Win.append(view, 0, 341, menu_text(w,"&Classic layout"))
+    language_menu(w,view)
+    Win.append(help, 0, 119, menu_text(w,"Connect &Chrome…"))
+    Win.append(help, 0, 139, menu_text(w,"Connect &Firefox…"))
+    Win.append(help, 0, 109, menu_text(w,"&About Blood Download Manager"))
+    Win.append(menu, 0, 119, menu_text(w,"Connect &Chrome…"))
+    Win.append(menu, 0, 113, menu_text(w,"Pause or resume all"))
+    Win.append(menu, 0, 114, menu_text(w,"Clear finished"))
+    Win.append(menu, 0, 117, menu_text(w,"Remove selected\tDel"))
+    Win.append(menu, 0x800, 0, wide(""))
+    Win.append(menu, 0, 135, menu_text(w,"Show mascot"))
+    Win.append(menu, 0, 136, menu_text(w,"Liquid motion"))
+    Win.append(menu, 0x800, 0, wide(""))
+    Win.append(menu, 16, tasks, menu_text(w,"&Tasks"))
+    Win.append(menu, 16, downloads_menu, menu_text(w,"&Downloads"))
+    Win.append(menu, 16, view, menu_text(w,"&View"))
+    Win.append(menu, 16, help, menu_text(w,"&Help"))
+    menu
+}
+
+
+priv fn view_fonts() -> Vec<u64> needs { Win, Gdi } {
+    [face(14, 400, "Segoe UI"), face(14, 600, "Segoe UI"),
+        face(20, 700, "Segoe UI"), face(28, 800, "Segoe UI"), face(13, 400, "Segoe UI"),
+        face(21, 700, "Segoe UI"), face(11, 400, "Segoe UI"), Gdi.font(-px(16),0,0,0,400,0,0,0,1,0,0,4,0,wide("Segoe UI Semibold"))]
+}
+
+// Keep native edit contents, selection, focus and the open ticket intact.
+priv fn rescale_view(mut v: View) needs { Win, Gdi } {
+    let next = view_fonts()
+    let dialog = save_dialog(v.w)
+    for parent in [v.w,dialog] {
+        if parent == 0 { continue }
+        for id in 100..395 {
+            let c = Win.ctrl(parent,id.to_i32())
+            if c == 0 { continue }
+            let old = Win.send(c,49,0,0)
+            for i in 0..v.fonts.len() {
+                if old == v.fonts[i] { let _ = Win.send(c,48,next[i],0)
+                    break }
+            }
+        }
+        free_art(parent)
+    }
+    for font in v.fonts { Gdi.delete(font) }
+    v.fonts = next
+    desk_caption_sizes(v)
+    if dialog != 0 && v.prompt != 0 {
+        position_save(v.w,dialog)
+        let _ = Win.redraw(dialog,client(dialog),0,0x85)
+    }
+}
+
+priv fn create_view(w: u64, compact: bool, lib: Library) -> View needs { Win, Gdi } {
+    let fonts = view_fonts()
+    let v = View { w, fonts, menu: build_menu(w), compact, classic: lib.classic, tree_hidden: lib.tree_hidden,
+        tree_width: std.num.min(720u64,lib.tree_width).to_i32(), preview: lib.preview, page: if lib.chosen { 0 } else { 1 }, first_job: if compact { lib.jobs.len() } else { 0 } }
+    for i in 0..std.num.min(lib.widths.len(),13u64) {
+        if lib.widths[i] > 0 { let _ = Win.set_prop(w,wide("Col$i"),std.num.min(lib.widths[i],1600u64)) }
+    }
+    high_contrast(w)
+    let _ = control(w, 160, "STATIC", 0x8d, "Blood", v.fonts[2])
+    add_button(v, 110, "All downloads")
+    add_button(v, 120, "Active")
+    add_button(v, 118, "Paused")
+    add_button(v, 131, "Failed")
+    add_button(v, 112, "Finished")
+    add_button(v, 240, "Files")
+    add_button(v, 132, "Full view")
+    add_button(v, 133, "Compact view")
+    add_art(v, 127)
+    let _ = control(w, 126, "STATIC", 0x0400008d, "", v.fonts[1])
+    add_art(v, 129)
+    add_button(v, 161, "Settings")
+    add_button(v, 163, "View")
+    add_text(v, 108, "All downloads", 3, 0)
+    add_edit(v, 130)
+    add_edit(v, 103)
+    add_button(v, 104, "Download")
+    add_button(v, 102, "Downloads")
+    add_button(v, 106, "Change")
+    add_button(v, 113, "Pause all")
+    add_button(v, 114, "Clear finished")
+    add_button(v, 180, "File name")
+    add_button(v, 181, "Size")
+    add_button(v, 182, "Status")
+    add_art(v, 183)
+    add_art(v, 184)
+    let list = control(w, 121, "LISTBOX", 0x00210151, "", v.fonts[0])
+    let _ = Win.subclass(list, Win.edit_callback().raw(), 121, 1)
+    let _ = Win.send(list, 0x1a0, 0, scale(34).to_u64())
+    add_art(v, 122)
+    add_text(v, 125, "Ready", 1, 0)
+    add_text(v, 124, "", 4, 0)
+    add_art(v, 128)
+    add_button(v, 165, "Minimize")
+    add_button(v, 166, "Maximize")
+    add_button(v, 167, "Close")
+    create_notice(v)
+    if v.page == 1 { create_welcome(v) }
+    appearance(w, lib)
+    desk_caption_sizes(v)
+    v
+}
+
+// The first handoff opens one compact window. Further tickets reuse it,
+// including when it was minimized. Grow only as more rows are needed.
+priv fn received(mut v: View, count: u64) needs { Win } {
+    let w = v.w
+    if Win.minimized(w) != 0 { Win.show(w, 9) }
+    if !v.compact || Win.zoom(w) != 0 { return }
+    let rows = std.num.min(count - std.num.min(count, v.first_job), 9u64)
+    let h = scale(208) + scale(18) + row_height(w) * rows.to_i32()
+    let r = Rect {}
+    Win.bounds(w, mut r)
+    if h <= r.bottom - r.top { return }
+    let info = Vec.filled<i32>(10, 0)
+    info[0] = 40
+    let y = r.top
+    if Win.monitor_info(Win.monitor(w, 2), mut info.items.slice_mut(0, 10)) != 0 {
+        y = std.num.max(info[6], std.num.min(r.top, info[8] - h - scale(8)))
+    }
+    Win.place(w, 0, r.left, y, r.right-r.left, h, 0x14)
+}
+
+priv fn progress(done: u64, total: u64) -> u64 {
+    if total == 0 { return 0 }
+    if done >= total { return 1000 }
+    (done.to_f64() / total.to_f64() * 1000.0).to_u64()
+}
+
+priv fn list_text(list: u64, index: u64) -> str needs { Win } {
+    let n = Win.send(list, 0x18a, index, 0)
+    if n > 4000 { return "" }
+    let buf = Vec.filled<u16>(n + 1, 0)
+    defer keep(buf)
+    let ptr = Win.pointer(mut buf.items.slice_mut(0, n + 1), wide(""))
+    let _ = Win.send(list, 0x189, index, ptr)
+    from_nul(buf)
+}
+
+priv fn selected(v: View) -> u64 needs { Win } {
+    let i = Win.send(Win.ctrl(v.w, 121), 0x188, 0, 0)
+    if i >= v.visible.len() { return std.u64.MAX }
+    v.visible[i]
+}
+
+priv fn line(job: Job, rate: u64) -> str {
+    let size = if job.total > 0 || job.state == "Finished" { amount(job.total) } else { "—" }
+    let status = job.state.clone()
+    let speed = if job.state == "Finished" { average_speed(job) } else { "—" }
+    let eta = "—"
+    let ratio = progress(job.done, job.total)
+    if job.state == "Downloading" {
+        status = if job.total > 0 { "${ratio / 10}%" } else if job.done > 0 { amount(job.done) } else { "Connecting…" }
+        if rate > 0 {
+            speed = "${amount(rate)}/s"
+            if job.total > job.done {
+                eta = remaining(1 + (job.total - job.done) / rate).replace(" left", "")
+            }
+        }
+    }
+    "${job.name}\t$size\t$status\t$eta\t$speed\t$ratio\t${job.state}"
+}
+
+priv fn matches(job: Job, filter: u64) -> bool {
+    match filter {
+        1 => job.state != "Finished"
+        2 => job.state == "Finished"
+        3 => job.state == "Paused"
+        4 => job.state == "Downloading" || job.state == "Queued" || job.state == "Pausing"
+        5 => job.state == "Failed"
+        7 => job.bt_id.is_empty()
+        6 => job.state == "Queued" || job.state == "Downloading" || job.state == "Paused" || job.state == "Pausing"
+        _ => true
+    }
+}
+
+// Reuse site icons across duplicate downloads. Keep the fixed-size browser
+// pixels out of native list captions and screen reader announcements.
+priv struct SiteIcon { pixels: str, icon: u64 }
+
+priv fn site_icon(mut v: View, encoded: str) -> u64 needs { Win } {
+    if encoded.len() != 1368 { return 0 }
+    for site in v.sites {
+        if site.pixels == encoded { return site.icon }
+    }
+    if v.sites.len() >= 128 { return 0 }
+    let pixels = std.enc.base64_decode_vec(encoded, .Standard) ?? []
+    if pixels.len() != 1024 { return 0 }
+    let mask = Vec.filled<u8>(32, 0)
+    let icon = Win.rgba_icon(Win.module(0), 16, 16, 1, 32, mask, pixels)
+    if icon != 0 { v.sites.push(SiteIcon { pixels: encoded.clone(), icon }) }
+    icon
+}
+
+priv fn insert_line(list: u64, i: u64, text: str, icon: u64) needs { Win } {
+    let store: Vec<u16> = []
+    let ptr = address(mut store, text)
+    defer keep(store)
+    let index = Win.send(list, 0x181, i, ptr)
+    if icon != 0 { let _ = Win.send(list, 0x19a, index, icon) }
+}
+
+// Progress never changes the filter or order. Avoid reformatting the whole
+// history on each timer tick and keep the reader's selection and scroll offset.
+priv fn update_progress(mut v: View, index: u64, job: Job, speed: u64, m: Meter, motion: bool) needs { Win } {
+    if v.page != 0 || Win.minimized(v.w) != 0 { return }
+    if desk(v) {
+        v.transfer_note = transfer_phase(v.w,m)
+        if v.prompt == 0 { desk_status(v.w,speed,v.transfer_note) }
+        if Win.prop(v.w,wide("Neutral")) != 0 && Win.prop(v.w,wide("Courier")) != 0 {
+            set_value(Win.ctrl(v.w,375),100000+progress(job.done,job.total))
+        }
+        if v.preview && selected(v) == index { preview_job(v.w,job,v.transfer_note) }
+    } else {
+    if v.samples.len() >= 28 { let _ = v.samples.remove(0) ?? 0 }
+    v.samples.push(speed)
+    live_details(v, job, m)
+    if !v.compact {
+        let series = "${amount(speed)}/s"
+        for n in v.samples { series.push(",$n") }
+        label(v.w, 129, series)
+    }
+    courier_state(mut v, 1, progress(job.done, job.total), motion)
+    }
+    for i in 0..v.visible.len() {
+        if v.visible[i] != index { continue }
+        let text = if desk(v) { desk_line(job,speed,v.transfer_note) } else { line(job, speed) }
+        if text == v.labels[i] { break }
+        let list = Win.ctrl(v.w, 121)
+        let row = Win.send(list, 0x188, 0, 0)
+        let first = Win.send(list, 0x18e, 0, 0)
+        let _ = Win.send(list, 11, 0, 0)
+        let _ = Win.send(list, 0x182, i, 0)
+        insert_line(list, i, text, site_icon(mut v, job.favicon))
+        let _ = Win.send(list, 0x186, row, 0)
+        let _ = Win.send(list, 0x197, first, 0)
+        let _ = Win.send(list, 11, 1, 0)
+        // A meter tick changes just this row, even in a long history.
+        if i >= first {
+            let rect = client(list)
+            let height = Win.send(list, 0x1a1, 0, 0).to_i32()
+            let y = (i-first).to_i32() * height
+            if y < rect.bottom { let _ = Win.redraw(list, box(0, y, rect.right, height), 0, 1) }
+        }
+        v.labels[i] = move text
+        break
+    }
+}
+
+priv fn update_list(mut v: View, lib: Library, speed: u64) needs { Win } {
+    let list = Win.ctrl(v.w, 121)
+    let before = selected(v)
+    let first = Win.send(list, 0x18e, 0, 0)
+    let next: Vec<u64> = []
+    let rows: Vec<str> = []
+    let row: u64 = 0
+    for j in 0..lib.jobs.len() {
+        let i = lib.jobs.len() - 1 - j
+        if i < v.first_job || !matches(lib.jobs[i], v.filter) { continue }
+        if desk(v) && !size_matches(lib.jobs[i].total,v.size_filter) { continue }
+        if v.files && !v.location.is_empty() && v.location != lib.jobs[i].folder { continue }
+        if v.category == 8 && lib.jobs[i].bt_id.is_empty() { continue }
+        if v.category != 0 && v.category != 8 && job_category(lib.jobs[i]) != v.category { continue }
+        if !v.query.is_empty() && !std.text.ascii_lower_str(lib.jobs[i].name).contains(v.query) &&
+            !std.text.ascii_lower_str(lib.jobs[i].description).contains(v.query) { continue }
+        next.push(i)
+    }
+    let order = if v.select_new { 0u64 } else { v.order }
+    let reverse = v.reverse
+    let by_folder = v.files
+    if order != 0 {
+        next.sort_by { (a: u64, b: u64) -> Ordering =>
+            let x = if reverse { b } else { a }
+            let y = if reverse { a } else { b }
+            match order {
+                180 => std.text.ascii_lower_str(lib.jobs[x].name).cmp(std.text.ascii_lower_str(lib.jobs[y].name))
+                181 => lib.jobs[x].total.cmp(lib.jobs[y].total)
+                353 => lib.jobs[x].done.cmp(lib.jobs[y].done)
+                354 => std.text.ascii_lower_str(lib.jobs[x].folder).cmp(std.text.ascii_lower_str(lib.jobs[y].folder))
+                355 => job_category(lib.jobs[x]).cmp(job_category(lib.jobs[y]))
+                _ => if by_folder { std.text.ascii_lower_str(lib.jobs[x].folder).cmp(std.text.ascii_lower_str(lib.jobs[y].folder)) }
+                    else { lib.jobs[x].state.cmp(lib.jobs[y].state) }
+            }
+        }
+    }
+    for k in 0..next.len() {
+        let i = next[k]
+        if before == i { row = k }
+        let text = if desk(v) { desk_line(lib.jobs[i],speed,v.transfer_note) } else { line(lib.jobs[i], speed) }
+        if v.files { text.push("\t${lib.jobs[i].folder}") }
+        rows.push(move text)
+    }
+    let unselected = desk(v) && before == std.u64.MAX && !v.select_new
+    let reset_scroll = v.select_new || v.visible != next
+    if v.select_new { row = 0
+        v.order = 0
+        v.reverse = false
+        v.select_new = false }
+    if v.labels != rows || reset_scroll {
+        let _ = Win.send(list, 11, 0, 0)
+        if rows.len() != v.labels.len() { let _ = Win.send(list, 0x184, 0, 0) }
+        for i in 0..rows.len() {
+            if rows.len() == v.labels.len() {
+                if !reset_scroll && rows[i] == v.labels[i] { continue }
+                let _ = Win.send(list, 0x182, i, 0)
+            }
+            insert_line(list, i, rows[i], site_icon(mut v, lib.jobs[next[i]].favicon))
+        }
+        if !rows.is_empty() {
+            let _ = Win.send(list, 0x186, if unselected { std.u64.MAX } else { row }, 0)
+            let _ = Win.send(list, 0x197, if reset_scroll { 0 } else { first }, 0)
+        }
+        let _ = Win.send(list, 11, 1, 0)
+        Win.invalidate(list, 0, 1)
+        v.labels = move rows
+    }
+    v.visible = move next
+}
+
+
+priv fn listing(mut v: View, lib: Library, rate: u64, active: bool, session_folder: str) needs { Win, Gdi } {
+    let w = v.w
+    if v.select_new { file_mode(mut v, false)
+        v.size_filter = 0
+        v.category = 0 }
+    if v.select_new && !v.query.is_empty() { v.query = ""
+        Win.set_text(Win.ctrl(w, 130), wide("")) }
+    prompt_folder(mut v, lib)
+    update_list(mut v, lib, rate)
+    if desk(v) {
+        desk_data(v,lib)
+        return
+    }
+    fit_list(v)
+    let counts = Vec.filled<u64>(6, 0)
+    counts[0] = lib.jobs.len()
+    for job in lib.jobs {
+        let group: u64 = match job.state {
+            "Finished" => 2
+            "Paused" => 3
+            "Failed" => 5
+            "Choose folder" => 1
+            _ => 4
+        }
+        counts[group] += 1
+    }
+    let nav = [110u64, 111, 112, 118, 120, 131]
+    for i in [0u64, 2, 3, 4, 5] {
+        set_value(Win.ctrl(w, nav[i].to_i32()), counts[i]*2 + (if v.filter == i { 1 } else { 0 }))
+    }
+    let normal = !v.compact && !v.files
+    let bulk = counts[4] > 0 || counts[3] > 0
+    label(w, 113, if counts[4] > 0 { "Pause all" } else { "Resume all" })
+    show(w, 113, normal && bulk)
+    show(w, 114, normal && !bulk && counts[2] > 1)
+    let changed = active != (Win.prop(w, wide("Live")) != 0)
+    if active { let _ = Win.set_prop(w, wide("Live"), 1) }
+    else { let _ = Win.remove_prop(w, wide("Live"))
+        label(w, 129, "") }
+    if lib.courier && lib.chosen { let _ = Win.set_prop(w, wide("Courier"), 1) }
+    else { let _ = Win.remove_prop(w, wide("Courier")) }
+    sidebar(w, v.compact)
+    if changed { Win.invalidate(Win.ctrl(w, 126), 0, 0)
+        Win.invalidate(Win.ctrl(w, 127), 0, 0) }
+    for i in [180u64, 181, 182] {
+        let col = Win.ctrl(w, i.to_i32())
+        set_value(col, if i != v.order { 0 } else if v.reverse { 2 } else { 1 })
+    }
+    headers(v)
+    for i in [1u64, 4, 8, 16, 32] {
+        Win.checked(Win.submenu(v.menu, 9), 140 + i.to_u32(), if i == lib.limit { 8 } else { 0 })
+    }
+    Win.checked(v.menu, 135, if lib.courier { 8 } else { 0 })
+    Win.checked(v.menu, 136, if liquid_enabled(w, lib) { 8 } else { 0 })
+    let headings: Vec<str> = ["All downloads", "Unfinished", "Finished", "Paused", "Active", "Failed"]
+    let title = if v.files { category_title(v.category) } else if v.category == 0 { headings[v.filter].clone() } else {
+        if v.filter == 0 { category_title(v.category) } else { "${tr(w,headings[v.filter])} · ${tr(w,category_title(v.category))}" }
+    }
+    label(w, 108, title)
+    let folder = if session_folder.is_empty() { lib.folder } else { session_folder }
+    label(w, 102, folder)
+    folder_buttons(v, folder, normal && (bulk || counts[2] > 1))
+    if v.files { file_counts(v, lib) }
+    let hint = if !v.query.is_empty() { "No matching files" } else if v.files { "No finished files here" } else {
+        match v.filter {
+            1 => "No unfinished downloads"
+            2 => "No finished downloads"
+            3 => "No paused downloads"
+            4 => "No active downloads"
+            5 => "No failed downloads"
+            _ => if v.compact { "Waiting for a download…" } else { "No downloads yet" }
+        }
+    }
+    label(w, 122, hint)
+    show(w, 121, !v.visible.is_empty())
+    show(w, 122, v.visible.is_empty())
+    show(w, 128, active)
+    if v.visible.is_empty() && Win.focused() == Win.ctrl(w, 121) {
+        Win.focus(Win.ctrl(w, if v.files { 130 } else if v.compact { 132 } else { 103 }))
+    }
+}
+
+priv fn section_data(m: Meter, job: Job) -> str {
+    let n = m.sections.load(.Acquire)
+    if m.peak.load(.Acquire) <= 1 || n <= 1 { return "${progress(job.done,job.total)}" }
+    let result = ""
+    for i in 0..8 {
+        let lo = (i * n + 7) / 8
+        let hi = ((i + 1) * n + 7) / 8
+        if hi <= lo { continue }
+        let length = boundary(job.total, n, hi) - boundary(job.total, n, lo)
+        if !result.is_empty() { result.push(",") }
+        result.push("${progress(m.parts[i].load(.Relaxed), length)}")
+    }
+    result
+}
+
+
+// A transfer can still be active after its last network byte. Keep the same
+// phase in the row, preview and footer without changing the persisted state.
+priv fn transfer_phase(w: u64, m: Meter) -> str needs { Win } {
+    if m.checking.load(.Acquire) {
+        let total = m.done.load(.Acquire)
+        let label = tr(w,"Checking SHA-256…")
+        if total == 0 { return label }
+        let percent = progress(m.checked.load(.Acquire),total)/10
+        return "$label $percent%"
+    }
+    let delay = m.retry_seconds.load(.Acquire)
+    if delay > 0 { return tr(w,"Retrying in {n} sec").replace("{n}","$delay") }
+    ""
+}
+
+priv fn live_details(v: View, job: Job, m: Meter) needs { Win } {
+    let phase = transfer_phase(v.w,m)
+    if !phase.is_empty() {
+        label(v.w, 124, phase)
+        return
+    }
+    let lanes = m.lanes.load(.Acquire)
+    let downloaded = amount(job.done)
+    let parts = if lanes == 0 { "Connecting…" } else if lanes == 1 { "1 active part" } else { "$lanes active parts" }
+    let summary = if job.total > 0 { "$downloaded of ${amount(job.total)}" } else { downloaded }
+    let width = client(Win.ctrl(v.w, 121)).right
+    let speed = if v.samples.is_empty() { 0u64 } else { v.samples[v.samples.len()-1] }
+    if (v.compact || width < scale(602)) && speed > 0 {
+        label(v.w, 124, "${amount(speed)}/s    ·    $summary")
+    } else { label(v.w, 124, "$summary     ·     $parts") }
+    label(v.w, 128, section_data(m, job))
+}
+
+priv fn water_frame(mut v: View) needs { Win } {
+    if !v.animating { return }
+    if Win.number(Win.ctrl(v.w, 126), -16) & 0x10000000 == 0 || Win.minimized(v.w) != 0 {
+        Win.stop_timer(v.w, 2)
+        v.animating = false
+        return
+    }
+    let strip = Win.ctrl(v.w, 126)
+    set_value(strip, (Win.number(strip, -21)+1)%512)
+    v.phase = (v.phase + 1) % 32
+    v.water = (v.water + v.target * 2 + 1) / 3
+    set_value(Win.ctrl(v.w, 127), 100000 + v.phase * 1001 + v.water)
+}
+
+priv fn courier_state(mut v: View, mode: u64, level: u64, enabled: bool) needs { Win } {
+    let moving = mode == 1 && v.page == 0 && Win.number(Win.ctrl(v.w, 126), -16) & 0x10000000 != 0 && enabled && Win.number(v.w, -21) == 0 && Win.minimized(v.w) == 0
+    v.target = level
+    if v.animating != moving {
+        v.animating = moving
+        if moving { v.water = level
+            let _ = Win.timer(v.w, 2, 65, 0)
+        } else { Win.stop_timer(v.w, 2) }
+    }
+    if !moving { set_value(Win.ctrl(v.w, 127), mode * 100000 + level) }
+}

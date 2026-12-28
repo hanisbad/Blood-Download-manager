@@ -1,0 +1,150 @@
+namespace blooddm
+
+// Native PNG resources stay embedded. Decode each pose or file type only
+// when it first appears, then reuse that handle for the rest of the session.
+priv fn icon_handle(w: u64, i: u64) -> u64 needs { Win } {
+    let key = wide("BloodArt$i")
+    let cached = Win.prop(w, key)
+    if cached != 0 { return cached }
+    let data = std.enc.base64_decode_vec(artwork(i), .Standard) ?? []
+    if data.is_empty() { return 0 }
+    // Decode at the usual display size so Windows smooths the small details.
+    // DrawIconEx handles smaller controls in compact view.
+    let width = if i >= cat_index() { scale(160) } else if i >= brand_index() { scale(if (i-brand_index()) % 2 == 0 { 20 } else { 32 }) }
+        else if i == 3 { 142 } else if i < 3 { 100 } else if Win.prop(w,wide("Ticket")) != 0 { scale(46) } else { scale(22) }
+    let height = if i >= cat_index() { scale(112) } else if i == 3 { 26 } else if i < 3 { 126 } else { width }
+    let icon = Win.icon_png(data, data.len().to_u32(), 1, 0x30000, width, height, 0)
+    if icon != 0 && Win.set_prop(w, key, icon) == 0 {
+        Win.free_icon(icon)
+        return 0
+    }
+    icon
+}
+
+priv fn free_art(w: u64) needs { Win } {
+    for i in 0..98 {
+        let icon = Win.remove_prop(w,wide("DeskArt$i"))
+        if icon != 0 { Win.free_icon(icon) }
+    }
+    for i in 0..artwork_count() {
+        let icon = Win.remove_prop(w, wide("BloodArt$i"))
+        if icon != 0 { Win.free_icon(icon) }
+    }
+}
+
+priv fn file_icon(name: str) -> u64 {
+    let parts = name.split(".")
+    if parts.len() < 2 { return 4 }
+    let ext = std.text.ascii_lower_str(parts[parts.len() - 1])
+    if ext == "zip" || ext == "7z" || ext == "rar" || ext == "gz" || ext == "tar" ||
+        ext == "tgz" || ext == "bz2" || ext == "xz" || ext == "zst" || ext == "cab" { return 5 }
+    if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" ||
+        ext == "mpeg" || ext == "mpg" || ext == "m4v" || ext == "wmv" || ext == "flv" { return 6 }
+    if ext == "pdf" { return 7 }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "m4a" || ext == "aac" ||
+        ext == "ogg" || ext == "opus" || ext == "wma" || ext == "aiff" { return 8 }
+    if ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "gif" ||
+        ext == "avif" || ext == "svg" || ext == "bmp" || ext == "ico" || ext == "heic" ||
+        ext == "tif" || ext == "tiff" || ext == "jfif" || ext == "psd" { return 9 }
+    if ext == "doc" || ext == "docx" || ext == "docm" || ext == "odt" || ext == "rtf" { return 10 }
+    if ext == "xls" || ext == "xlsx" || ext == "xlsm" || ext == "ods" || ext == "csv" || ext == "tsv" { return 11 }
+    if ext == "ppt" || ext == "pptx" || ext == "pptm" || ext == "ppsx" || ext == "odp" { return 12 }
+    if ext == "exe" || ext == "msi" || ext == "msix" || ext == "appx" || ext == "msixbundle" ||
+        ext == "apk" || ext == "deb" || ext == "rpm" || ext == "pkg" || ext == "appimage" { return 13 }
+    if ext == "txt" || ext == "md" || ext == "log" || ext == "srt" || ext == "vtt" { return 14 }
+    if ext == "blood" || ext == "html" || ext == "css" || ext == "js" || ext == "json" ||
+        ext == "py" || ext == "rs" || ext == "cpp" || ext == "c" || ext == "cs" || ext == "java" ||
+        ext == "xml" || ext == "sh" || ext == "ps1" || ext == "bat" || ext == "sql" { return 15 }
+    if ext == "iso" || ext == "img" || ext == "dmg" || ext == "vhd" || ext == "vhdx" { return 16 }
+    if ext == "ttf" || ext == "otf" || ext == "woff" || ext == "woff2" { return 17 }
+    if ext == "epub" || ext == "mobi" || ext == "azw" || ext == "azw3" { return 18 }
+    4
+}
+
+priv fn paint_art(dc: u64, w: u64, i: u64, x: i32, y: i32, width: i32, height: i32) needs { Win, Gdi } {
+    let icon = icon_handle(w, i)
+    if icon != 0 { Gdi.icon(dc, x, y, icon, width, height, 0, 0, 3) }
+}
+
+priv fn art(dc: u64, w: u64, i: u64, x: i32, y: i32, d: i32) needs { Win, Gdi } {
+    paint_art(dc, w, i, x, y, d, d)
+}
+
+priv fn file_art(dc: u64, w: u64, name: str, x: i32, y: i32, d: i32, neutral: bool) needs { Win, Gdi } {
+    let i = file_icon(name)
+    art(dc, w, if neutral { neutral_icon(i) } else { i }, x, y, d)
+}
+
+// Use a fresh cached handle when the color scheme changes. Windows borrows
+// these small and large icons until the window closes.
+priv fn brand_mark(w: u64, large: bool) -> u64 needs { Win } {
+    brand_index() + (if blood_desk(w) { 2 } else { 0 }) + (if large { 1 } else { 0 })
+}
+
+priv fn window_mark(w: u64) needs { Win } {
+    let _ = Win.send(w,0x80,0,icon_handle(w,brand_mark(w,false)))
+    let _ = Win.send(w,0x80,1,icon_handle(w,brand_mark(w,true)))
+}
+
+// Leave the full label available for long translations and high contrast.
+priv fn download_caption(dc: u64, w: u64, font: u64, rect: Rect, name: str, ink: u32, classic: bool) needs { Win, Gdi } {
+    let width = rect.right-rect.left
+    let height = rect.bottom-rect.top
+    let size = if classic { px(21) } else { scale(21) }
+    let gap = scale(5)
+    let label_width = desk_measure(dc,font,name)
+    let label_rect = rect
+    if Win.number(w,-21) == 0 && label_width+size+gap+scale(8) <= width {
+        let x = rect.left+(width-label_width-size-gap)/2
+        art(dc,w,brand_mark(w,false),x,rect.top+(height-size)/2,size)
+        label_rect.left = x+size+gap
+        label_rect.right = label_rect.left+label_width+2
+    }
+    if classic { desk_text(dc,font,label_rect,name,ink,1) }
+    else { draw_text(dc,font,label_rect,name,ink,1) }
+}
+
+priv fn paint_wordmark(dc: u64, w: u64, width: i32, height: i32) needs { Win, Gdi } {
+    paint_art(dc, w, 3, 0, 0, width, height)
+}
+
+// Sample a smooth travelling surface with a 32-step, integer parabola.
+// Only the small courier control animates between transfer updates.
+priv fn crest(t: i32) -> i32 {
+    let x = t % 16
+    let n = x * (16 - x)
+    if t % 32 < 16 { n } else { -n }
+}
+
+priv fn paint_courier(dc: u64, item: DrawItem, _p: Palette) needs { Win, Gdi } {
+    let w = Win.parent(item.window)
+    let width = item.right
+    let h = item.bottom
+    let level = Win.number(item.window, -21)
+    let pose = level / 100000
+    let phase = ((level % 100000) / 1001).to_i32()
+    let portion = (level % 100000 % 1001).to_i32()
+    if pose != 1 {
+        paint_art(dc, w, if pose == 0 { 1 } else { 2 }, 0, 0, width, h)
+        return
+    }
+    paint_art(dc, w, 0, 0, 0, width, h)
+    if portion == 0 { return }
+    let surface = h * (1000 - portion) / 1000
+    let coords = Vec.filled<i32>(38, 0)
+    let depth = std.num.min(100, std.num.min(portion, 1000 - portion))
+    for i in 0..17 {
+        let x = i.to_i32()
+        coords[2*i] = width*x/16
+        coords[2*i+1] = surface + crest(phase + 3*x) * width * depth / 166400
+    }
+    coords[34] = width
+    coords[35] = h
+    coords[37] = h
+    let clip_shape = Gdi.polygon(coords, 19, 1)
+    if clip_shape == 0 { return }
+    Gdi.clip(dc, clip_shape)
+    paint_art(dc, w, 1, 0, 0, width, h)
+    Gdi.clip(dc, 0)
+    Gdi.delete(clip_shape)
+}

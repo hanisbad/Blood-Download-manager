@@ -1,0 +1,88 @@
+namespace blooddm
+
+// The unpacked extension has a stable public key. Only its exact origin is
+// allowed to create a pipe to this host. Registration is per Windows user.
+priv extern service Registry {
+    fn set(root: u64, @ptr key: [u16], value: u64, kind: u32, @ptr data: [u16], size: u32) -> i32 = "RegSetKeyValueW"
+    fn get(root: u64, @ptr key: [u16], value: u64, flags: u32, kind: u64, @ptr mut data: [u16], mut size: Count) -> i32 = "RegGetValueW"
+    fn remove(root: u64, @ptr key: [u16], value: u64) -> i32 = "RegDeleteKeyValueW"
+    fn prune(root: u64, @ptr key: [u16]) -> i32 = "SHDeleteEmptyKeyW"
+}
+
+@derive(std.Json)
+priv struct BrowserHost {
+    name: str
+    type: str
+    path: str
+    allowed_extensions: Vec<str> = []
+    allowed_origins: Vec<str> = []
+}
+
+priv fn matches_host(text: str, exe: str, firefox: bool) -> bool {
+    let host = std.json.decode<BrowserHost>(text) ?? return false
+    if exe.is_empty() || host.name != "org.blooddm.bridge" || host.type != "stdio" || host.path != exe { return false }
+    if firefox {
+        return host.allowed_extensions.len() == 1 && host.allowed_extensions[0] == "blooddm@example.invalid"
+    }
+    host.allowed_origins.len() == 1 && host.allowed_origins[0] == "chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/"
+}
+
+priv fn browser_key(firefox: bool) -> str {
+    if firefox { return "Software\\Mozilla\\NativeMessagingHosts\\org.blooddm.bridge" }
+    "Software\\Google\\Chrome\\NativeMessagingHosts\\org.blooddm.bridge"
+}
+
+priv fn this_exe() -> str needs { Bridge } {
+    let path = Vec.filled<u16>(32768, 0)
+    let n = Bridge.path(0, mut path.items.slice_mut(0, 32768), 32768)
+    if n == 0 || n >= 32768 { return "" }
+    from_nul(path)
+}
+
+priv fn extension_folder(firefox: bool) -> str needs { Bridge } {
+    let path = this_exe()
+    let parts = path.split("\\")
+    let n = path.len() - parts[parts.len() - 1].len()
+    local_path(path[0..n], if firefox { "firefox" } else { "chrome" })
+}
+
+priv fn register_host(connect: bool, firefox: bool) -> bool needs { Registry, Bridge, Disk, std.sys.Env, std.sys.Fs } {
+    let root: u64 = 0xffffffff80000001
+    let key = wide(browser_key(firefox))
+    let dir = profile_path("")
+    let host = local_path(dir, if firefox { "firefox-host.json" } else { "chrome-host.json" })
+    let out = Vec.filled<u16>(32768, 0)
+    let size = Count { value: 65536 }
+    let result = Registry.get(root, key, 0, 2, 0, mut out.items.slice_mut(0, 32768), mut size)
+    if result != 0 && result != 2 { return false }
+    if result == 0 && from_nul(out) != host {
+        // Setup owns its own manifest. Leave that registration untouched.
+        let path = from_nul(out)
+        if !connect || !std.text.ascii_lower_str(path).ends_with(".json") || !exists(path) { return false }
+        return matches_host(read_text(path),this_exe(),firefox)
+    }
+    if !connect {
+        if result == 0 {
+            if Registry.remove(root,key,0) != 0 { return false }
+            let _ = Registry.prune(root,key)
+            Disk.delete(wide(host))
+        }
+        return true
+    }
+    let exe = this_exe()
+    if exe.is_empty() || !exists(local_path(extension_folder(firefox), "manifest.json")) { return false }
+    let _ = std.sys.Fs.make_dir_all(dir) ?? ()
+    let json = "{\"name\":\"org.blooddm.bridge\",\"description\":\"Blood Download Manager\","
+    json.push("\"type\":\"stdio\",\"path\":${std.json.encode(exe)},")
+    if firefox { json.push("\"allowed_extensions\":[\"blooddm@example.invalid\"]}") }
+    else { json.push("\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}") }
+    if !save_text(host, json) { return false }
+    let path = wide(host)
+    if Registry.set(root, key, 0, 1, path, (path.len() * 2).to_u32()) != 0 { return false }
+    size.value = 65536
+    Registry.get(root, key, 0, 2, 0, mut out.items.slice_mut(0, 32768), mut size) == 0 && from_nul(out) == host
+}
+
+priv fn connect_chrome(w: u64) needs { Win } {
+    notice(w,5,0,"Connect Chrome?","Register Blood Download Manager for this Windows user? The extension can send direct file links to the app. You can turn it off in the extension popup.","Connect")
+}

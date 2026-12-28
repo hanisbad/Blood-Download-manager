@@ -1,0 +1,238 @@
+namespace blooddm
+
+// Native messaging is a one-request pipe. Neither an HTTP listener nor
+// browser credentials are needed. Both browsers start this same executable.
+@repr(C)
+priv struct DesktopProcess {
+    process: u64 = 0
+    thread: u64 = 0
+    pid: u32 = 0
+    tid: u32 = 0
+}
+
+@repr(C)
+priv struct DesktopStartup {
+    size: u32 = 104
+    reserved: u64 = 0
+    desktop: u64 = 0
+    title: u64 = 0
+    x: u32 = 0
+    y: u32 = 0
+    width: u32 = 0
+    height: u32 = 0
+    columns: u32 = 0
+    rows: u32 = 0
+    fill: u32 = 0
+    flags: u32 = 0
+    show: u16 = 0
+    extra_size: u16 = 0
+    extra: u64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    error: u64 = 0
+}
+
+priv extern service Bridge {
+    fn start(@ptr exe: [u16], @ptr mut cmd: [u16], security: u64, thread: u64, inherit: i32, flags: u32, env: u64, dir: u64, startup: DesktopStartup, mut out: DesktopProcess) -> i32 = "CreateProcessW"
+    fn standard(which: u32) -> u64 = "GetStdHandle"
+    fn read(file: u64, @ptr mut out: [u8], n: u32, mut used: Count, extra: u64) -> i32 = "ReadFile"
+    fn write(file: u64, @ptr out: [u8], n: u32, mut used: Count, extra: u64) -> i32 = "WriteFile"
+    fn path(module: u64, @ptr mut out: [u16], n: u32) -> u32 = "GetModuleFileNameW"
+    fn mutex(attr: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn error() -> u32 = "GetLastError"
+    fn find(@ptr cls: [u16], @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn owner(w: u64, mut pid: Count) -> u32 = "GetWindowThreadProcessId"
+    fn allow_foreground(pid: u32) -> i32 = "AllowSetForegroundWindow"
+}
+
+@derive(std.Json)
+priv struct Incoming {
+    op: str
+    url: str = ""
+    name: str = ""
+    size: u64 = 0
+    favicon: str = ""
+}
+
+priv fn profile_path(profile: str) -> str needs { std.sys.Env } {
+    if profile.is_empty() { local_path(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Blood Download Manager") } else { profile.clone() }
+}
+
+priv fn input(n: u64) -> Vec<u8> needs { Bridge } {
+    let buf = Vec.filled<u8>(n, 0)
+    let file = Bridge.standard(0xfffffff6)
+    let used = Count {}
+    let pos: u64 = 0
+    while pos < n {
+        if Bridge.read(file, mut buf.items.slice_mut(pos, n), (n - pos).to_u32(), mut used, 0) == 0 || used.value == 0 { return [] }
+        pos += used.value.to_u64()
+    }
+    buf
+}
+
+priv fn read_request() -> str needs { Bridge } {
+    let header = input(4)
+    if header.len() != 4 { return "" }
+    let n = header[0].to_u64() + header[1].to_u64() * 256 + header[2].to_u64() * 65536
+    if n == 0 || n > 65536 || header[3] != 0 { return "" }
+    std.text.from_utf8(input(n)) ?? ""
+}
+
+priv fn reply(text: str) -> u8 needs { Bridge } {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_le(text.len().to_u32())
+    frame.push_str(text)
+    let used = Count {}
+    if Bridge.write(Bridge.standard(0xfffffff5), frame.view_of(), frame.len().to_u32(), mut used, 0) == 0 ||
+        used.value.to_u64() != frame.len() { return 1 }
+    0
+}
+
+// Only take over a browser download when an unauthenticated GET can fetch
+// a direct file. Leave sign-in pages, inaccessible URLs and mismatches in Chrome.
+priv fn file_probe(msg: Incoming) -> u64 needs { Http } {
+    let .Some(ep) = endpoint(msg.url) else { return 0 }
+    let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
+    if session == 0 { return 0 }
+    defer Http.close(session)
+    let _ = Http.timeouts(session, 2500, 4000, 4000, 5000)
+    let conn = Http.connect(session, wide(ep.host), ep.port, 0)
+    if conn == 0 { return 0 }
+    defer Http.close(conn)
+    let r = request(conn, ep, "Range: bytes=0-0\r\n")
+    if r == 0 { return 0 }
+    defer Http.close(r)
+    let code = status_code(r)
+    if (code != 200 && code != 206) || !plain(r) { return 0 }
+    let mime = std.text.ascii_lower_str(header(r, 1))
+    if mime.starts_with("text/html") || mime.starts_with("application/xhtml") { return 0 }
+    let n = if code == 206 { probe_size(header(r, 53), 1) } else { content_size(r) }
+    if msg.size == 0 || msg.size == n { n } else { 0 }
+}
+
+priv fn app_window(class_name: str) -> u64 needs { Bridge } {
+    Bridge.find(wide(class_name), wide("Blood Download Manager"))
+}
+
+priv fn start_desktop(class_name: str, compact: bool) -> u64 needs { Bridge, Native, Shell, Win, Disk } {
+    let existing = app_window(class_name)
+    if existing != 0 { return existing }
+    let exe = this_exe()
+    if exe.is_empty() { return 0 }
+    // Launch directly for both browsers. ShellExecute adds a noticeable delay
+    // before the compact handoff window appears and can inherit browser job
+    // limits. CREATE_BREAKAWAY_FROM_JOB keeps the user's window independent.
+    // Never pass browser data, credentials or pipe handles to the new process.
+    let arg = if compact { " --browser-window" } else { "" }
+    let cmd = wide("\"$exe\"$arg")
+    let child = DesktopProcess {}
+    if Bridge.start(wide(exe), mut cmd.items.slice_mut(0,cmd.len()), 0,0,0,0x01000000,
+        0,0,DesktopStartup {},mut child) == 0 { return 0 }
+    Disk.close(child.thread)
+    Disk.close(child.process)
+    for _i in 0..200 {
+        let w = app_window(class_name)
+        if w != 0 { return w }
+        Native.sleep(20)
+    }
+    0
+}
+
+priv fn deliver(msg: Incoming, firefox: bool) -> bool needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
+    let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
+    let class_name = if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
+    if msg.op == "show" {
+        let w = start_desktop(class_name, false)
+        if w == 0 { return false }
+        Win.post(w, 0x8001, 132, 0)
+        if Win.minimized(w) != 0 { Win.show(w, 9) }
+        Win.activate(w)
+        return true
+    }
+    if msg.op != "download" || msg.name.len() > 1024 { return false }
+    let size = file_probe(msg)
+    if size == 0 { return false }
+    let ticket_data = msg
+    ticket_data.size = size
+    let root = profile_path(profile)
+    let w = start_desktop(class_name, true)
+    if w == 0 { return false }
+    let _ = std.sys.Fs.make_dir_all(root) ?? ()
+    let ticket = job_id()
+    let path = local_path(root, "incoming-$ticket.json")
+    let ack = "$path.ack"
+    if !save_text(path, std.json.encode(ticket_data)) { return false }
+    defer Disk.delete(wide(path))
+    defer Disk.delete(wide(ack))
+    // Pass any foreground permission inherited from the browser to this UI only.
+    let pid = Count {}
+    if Bridge.owner(w, mut pid) != 0 && pid.value != 0 {
+        let _ = Bridge.allow_foreground(pid.value)
+    }
+    Win.post(w, 0x8004, ticket, 0)
+    for _i in 0..300 {
+        if exists(ack) { return read_text(ack) == "accepted" }
+        Native.sleep(15)
+    }
+    false
+}
+
+priv fn native_message(firefox: bool) -> u8 needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
+    let msg = std.json.decode<Incoming>(read_request()) ?? Incoming { op: "" }
+    if msg.op == "ping" {
+        let dir = profile_path(std.sys.Env.var("BLOOD_DM_HOME") ?? "")
+        let lib = load_library(local_path(dir, "queue.json"), "")
+        apply_installed_theme(mut lib, installed_file("theme.txt"))
+        let neutral = !lib.chosen || lib.neutral
+        let language = language_ids()[initial_language(dir)]
+        return reply("{\"accepted\":true,\"dark\":${lib.dark},\"neutral\":$neutral,\"language\":\"$language\"}")
+    }
+    reply(if deliver(msg,firefox) { "{\"accepted\":true}" } else { "{\"accepted\":false}" })
+}
+
+priv fn accept_ticket(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sys.Fs } {
+    let path = local_path(a.root, "incoming-$ticket.json")
+    let msg = std.json.decode<Incoming>(read_text(path)) ?? Incoming { op: "" }
+    if msg.op != "download" { return false }
+    Disk.delete(wide(path))
+    // Acknowledge a persisted, unscheduled job. Waiting for the user here
+    // would time out the extension and make Chrome start a second copy.
+    let old_filter = a.view.filter
+    let old_select = a.view.select_new
+    let ok = enqueue(mut a, msg.url, msg.name)
+    if ok {
+        // The extension supplies a fixed-size pixel buffer. Never follow an
+        // icon URL or store the browser's referring page in the library.
+        let index = a.lib.jobs.len()-1
+        a.lib.jobs[index].total = msg.size
+        if msg.favicon.len() == 1368 {
+            a.lib.jobs[index].favicon = msg.favicon.clone()
+        }
+        persist(mut a)
+        if !a.save_failed && save_text("$path.ack", "accepted") {
+            // Switch only after the ticket has been accepted. A failed queue
+            // write must leave an already-open Settings page untouched.
+            // Only a cold browser launch starts compact. Preserve the existing frame.
+            received(mut a.view, a.lib.jobs.len())
+            // Request focus once per accepted ticket, even without a folder
+            // prompt. Windows can keep keyboard focus in the browser. Show
+            // the queue above ordinary windows without stealing input or
+            // leaving an unpinned window in the always-on-top band.
+            let w = a.view.w
+            Win.place(w, 0, 0, 0, 0, 0, 0x53)
+            Win.activate(w)
+            if Win.foreground() != w {
+                pin_window(w, true)
+                if !a.lib.pinned { pin_window(w, false) }
+            }
+            if a.view.prompt != 0 { raise_save(w) }
+            return true
+        }
+        let _ = a.lib.jobs.pop() ?? Job { id: 0, url: "", folder: "", name: "" }
+        a.view.filter = old_filter
+        a.view.select_new = old_select
+        persist(mut a)
+    }
+    let _ = save_text("$path.ack", "declined")
+    false
+}

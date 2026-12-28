@@ -1,0 +1,122 @@
+namespace blooddm
+
+// A library of completed downloads. It never walks unrelated files on disk.
+// "Show in folder" remains the native Explorer action for each item.
+priv fn create_files(v: View) needs { Win } {
+    for i in 0..8 { add_button(v, 241+i.to_i32(), category_title(i)) }
+    add_button(v, 250, "All folders")
+    add_button(v, 251, "Open folder")
+    add_text(v, 252, "", 0, 0)
+}
+
+priv fn file_layout(v: View) needs { Win } {
+    let w = v.w
+    flag(w, "Files", v.files)
+    let visible = v.page == 0 && !v.compact && !desk(v)
+    if v.files && Win.ctrl(w, 250) == 0 { create_files(v) }
+    show(w, 240, visible)
+    if !v.files && Win.ctrl(w, 250) == 0 { return }
+    for i in 241..249 { show(w, i.to_i32(), visible && v.files) }
+    show(w, 250, visible && v.files)
+    show(w, 251, visible && v.files && !v.location.is_empty())
+    show(w, 252, visible && v.files)
+    label(w, 240, if v.files { "Downloads" } else { "Files" })
+    label(w, 182, if v.files { "Folder" } else { "Status" })
+    if !visible || !v.files { return }
+    let x = side_width(w)
+    let pad = scale(if x <= scale(152) { 5 } else { 16 })
+    let width = x-pad-scale(if x >= scale(210) { 32 } else { 8 })
+    let room = client(w).bottom - footer(w) - wave_height(w)
+    let height = std.num.min(scale(34), (room-scale(79))/10)
+    let y = if height < scale(32) { scale(57) } else { scale(72) }
+    place(w, 240, pad, y, width, height)
+    for i in 0..8 {
+        place(w, 241+i.to_i32(), pad, y+scale(8)+(1+i.to_i32())*height, width, height)
+    }
+    place(w, 161, pad, y+scale(16)+9*height, width, height)
+    let inner = client(w).right-margin(w)-x
+    let right = if v.location.is_empty() { 0 } else { scale(120) }
+    place(w, 250, x, field_y(w), inner-right, scale(44))
+    place(w, 251, x+inner-right, field_y(w), right, scale(44))
+    place(w, 252, x, field_y(w)+scale(50), inner, scale(30))
+}
+
+priv fn file_mode(mut v: View, on: bool) needs { Win } {
+    if on == v.files { return }
+    if on { full_view(mut v) }
+    v.files = on
+    v.location = ""
+    v.category = 0
+    v.filter = if on { 2 } else { 0 }
+    v.order = 0
+    v.reverse = false
+    if !v.query.is_empty() {
+        v.query = ""
+        Win.set_text(Win.ctrl(v.w, 130), wide(""))
+    }
+    layout(v)
+    Win.focus(Win.ctrl(v.w, if on { 130 } else if desk(v) { 121 } else { 103 }))
+}
+
+priv fn file_counts(v: View, lib: Library) needs { Win } {
+    let counts = Vec.filled<u64>(8, 0)
+    for job in lib.jobs {
+        if job.state != "Finished" || (!v.location.is_empty() && job.folder != v.location) { continue }
+        if !v.query.is_empty() && !std.text.ascii_lower_str(job.name).contains(v.query) { continue }
+        counts[0] += 1
+        counts[job_category(job)] += 1
+    }
+    for i in 0..8 {
+        set_value(Win.ctrl(v.w, 241+i.to_i32()), counts[i]*2 + (if v.category == i { 1 } else { 0 }))
+    }
+    label(v.w, 250, if v.location.is_empty() { tr(v.w,"All folders") } else { v.location })
+    let bytes: u64 = 0
+    for i in v.visible { bytes += lib.jobs[i].total }
+    let files = if v.visible.len() == 1 { "1 file" } else { "${v.visible.len()} files" }
+    label(v.w, 252, if locale(v.w) == 0 { "$files   ·   ${amount(bytes)}" } else { "${v.visible.len()} ${tr(v.w,"Files")}   ·   ${amount(bytes)}" })
+}
+
+priv fn select_directory(mut v: View, lib: Library) needs { Win } {
+    let menu = Win.popup()
+    if menu == 0 { return }
+    defer Win.free_menu(menu)
+    let folders: Vec<str> = [""]
+    Win.append(menu, if v.location.is_empty() { 8 } else { 0 }, 1, wide(tr(v.w,"All folders")))
+    for job in lib.jobs {
+        if job.state != "Finished" || job.folder.is_empty() { continue }
+        let seen = for path in folders {
+            if job.folder == path { break true }
+        } else { false }
+        if seen { continue }
+        folders.push(job.folder.clone())
+        Win.append(menu, if v.location == job.folder { 8 } else { 0 }, folders.len(), wide(job.folder.replace("&", "&&")))
+    }
+    let r = Rect {}
+    Win.bounds(Win.ctrl(v.w, 250), mut r)
+    let pick = Win.track(menu, 0x100, r.left, r.bottom, v.w, 0).to_u64()
+    if pick == 0 || pick > folders.len() { return }
+    v.location = folders[pick-1].clone()
+    file_layout(v)
+}
+
+// Keep the last directory recognizable when long parent paths don't fit.
+priv fn directory_text(dc: u64, font: u64, r: Rect, path: str, color: u32) needs { Win, Gdi } {
+    let pieces = path.split("\\")
+    let last = pieces[pieces.len()-1]
+    if r.right-r.left < scale(184) && !last.is_empty() {
+        draw_text(dc, font, r, last, color, 0)
+    } else {
+        draw_text(dc, font, r, path, color, 0x4000)
+    }
+}
+
+priv fn folder_bar(dc: u64, item: DrawItem, p: Palette, hot: bool) needs { Win, Gdi } {
+    let h = item.bottom
+    let width = item.right
+    let rect = box(0, 0, width, h)
+    let edge = if hot { p.alert } else { p.edge }
+    round_box(dc, rect, scale(10), p.soft, edge)
+    glyph(dc, box(scale(13), 0, scale(22), h), 0xe8b7, 16, p.alert)
+    directory_text(dc, Win.send(item.window, 49, 0, 0), box(scale(44), 0, width-scale(80), h), caption(item.window), p.ink)
+    glyph(dc, box(width-scale(34), 0, scale(25), h), 0xe70d, 11, p.sub)
+}

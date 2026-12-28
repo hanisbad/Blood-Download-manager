@@ -1,0 +1,17 @@
+{
+  "default": "en",
+  "available": [
+    {"id":"en","name":"English","nativeName":"English","status":"complete"},
+    {"id":"es","name":"Spanish","nativeName":"Español","status":"translated"},
+    {"id":"fr","name":"French","nativeName":"Français","status":"translated"},
+    {"id":"de","name":"German","nativeName":"Deutsch","status":"translated"},
+    {"id":"pt-BR","name":"Portuguese (Brazil)","nativeName":"Português (Brasil)","status":"translated"},
+    {"id":"ja","name":"Japanese","nativeName":"日本語","status":"translated"},
+    {"id":"ko","name":"Korean","nativeName":"한국어","status":"translated"},
+    {"id":"zh-CN","name":"Chinese (Simplified)","nativeName":"简体中文","status":"translated"},
+    {"id":"ru","name":"Russian","nativeName":"Русский","status":"translated"},
+    {"id":"tr","name":"Turkish","nativeName":"Türkçe","status":"translated"},
+    {"id":"id","name":"Indonesian","nativeName":"Bahasa Indonesia","status":"translated"},
+    {"id":"ar","name":"Arabic","nativeName":"العربية","status":"translated"}
+  ]
+}

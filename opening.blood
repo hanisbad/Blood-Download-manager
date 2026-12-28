@@ -1,0 +1,115 @@
+namespace blooddm
+
+// Each transfer owns one asynchronous session and completion port. The initial
+// GET becomes slot zero when the response can be split. No second TLS setup
+// or second file request is needed for a streaming server.
+priv struct Wire {
+    conn: u64
+    port: u64
+    initial: u64 = 0
+}
+
+priv fn begin_request(conn: u64, ep: Endpoint, context: u64) -> u64 needs { Http, Events } {
+    let flags: u32 = if ep.secure { 0x00800000 } else { 0 }
+    let r = Http.request(conn, 0, wide(ep.path), 0, 0, 0, flags)
+    if r == 0 { return 0 }
+    if Http.option(r, 77, Count { value: 2 }, 4) == 0 ||
+        Http.option(r, 63, Count { value: 1 }, 4) == 0 ||
+        Events.context(r, 45, Word { value: context }, 8) == 0 ||
+        Events.on(r, Events.callback().raw(), 0x006a0c00, 0) == std.u64.MAX {
+        Http.close(r)
+        return 0
+    }
+    r
+}
+
+// This function owns the port only before the multipart pump takes over.
+// WinHTTP can still own a pending read buffer after WinHttpCloseHandle returns.
+priv fn close_initial(mut wire: Wire) needs { Http, Events } {
+    if wire.initial == 0 { return }
+    Http.close(wire.initial)
+    let used = Count {}
+    let key = Word {}
+    let status = Word {}
+    while true {
+        if Events.wait(wire.port, mut used, mut key, mut status, 250) != 0 && status.value == 0x800 { break }
+    }
+    wire.initial = 0
+}
+
+priv fn first_headers(mut wire: Wire, ep: Endpoint, extra: str, m: Meter) -> bool needs { Http, Events } {
+    let context = wire.port << 6
+    let r = begin_request(wire.conn, ep, context)
+    if r == 0 { return false }
+    wire.initial = r
+    let headers = wide("Accept-Encoding: identity\r\n$extra")
+    if Http.send(r, headers, (headers.len()-1).to_u32(), 0, 0, 0, context) == 0 { return false }
+    let used = Count {}
+    let key = Word {}
+    let status = Word {}
+    while !m.stop.load(.Acquire) {
+        if Events.wait(wire.port, mut used, mut key, mut status, 40) == 0 { continue }
+        match status.value {
+            0x400000 => { if Http.receive(r, 0) == 0 { return false } }
+            0x20000 => return true
+            0x200000 => return false
+            _ => {}
+        }
+    }
+    false
+}
+
+priv fn read_async(r: u64, mut data: [u8], n: u64, blocks: bool) -> bool needs { Events } {
+    if !blocks { return Events.read(r, mut data, n.to_u32(), 0) != 0 }
+    let code = Events.read_block(r, mut data, n.to_u32(), 0, 1, 0, 0)
+    code == 0 || code == 997
+}
+
+// Receive a single complete representation. Reads, DNS, TLS and response
+// waits all observe a user pause, including when a server stops sending.
+priv fn receive(mut wire: Wire, file: u64, end: u64, m: Meter) -> Outcome needs { Http, Events, Disk, Native } {
+    let clock = Pacer {}
+    let pos: u64 = 0
+    let buf = Vec.filled<u8>(262144, 0)
+    defer close_initial(mut wire)
+    let blocks = Events.symbol(Events.module(wide("winhttp.dll")), c"WinHttpReadDataEx") != 0
+    let used = Count {}
+    let key = Word {}
+    let status = Word {}
+    let block: u64 = 65536
+    while !m.stop.load(.Acquire) {
+        let want = read_size(m, std.num.min(block, end - pos))
+        if want == 0 { return .Complete }
+        let sent = Native.ticks()
+        if !read_async(wire.initial, mut buf.items.slice_mut(0, want), want, blocks) { return .Network }
+        while true {
+            if m.stop.load(.Acquire) { return .Paused }
+            if Events.wait(wire.port, mut used, mut key, mut status, 40) == 0 { continue }
+            if status.value == 0x200000 { return .Network }
+            if status.value == 0x80000 { break }
+        }
+        let n = used.value.to_u64()
+        if n == 0 {
+            if end == std.u64.MAX { return .Complete }
+            return .Network
+        }
+        if n > want { return .Changed }
+        if blocks { block = next_read(block, buf.len(), Native.ticks()-sent) }
+        if !pace(mut clock, m, n) { return .Paused }
+        let began = std.perf.now_ns()
+        if !write_at(file, buf[0..n], pos) { return .Storage }
+        let _ = m.disk_ns.fetch_add(std.perf.now_ns()-began,.Relaxed)
+        pos += n
+        let _ = m.writes.fetch_add(1, .Relaxed)
+        let _ = m.done.fetch_add(n, .Relaxed)
+        let _ = m.parts[0].fetch_add(n, .Relaxed)
+    }
+    .Paused
+}
+
+priv fn complete_range(value: str) -> u64 {
+    let fields = value.split("/")
+    if fields.len() != 2 { return 0 }
+    let n = std.num.parse_u64(fields[1]) ?? 0
+    probe_size(value, n)
+}

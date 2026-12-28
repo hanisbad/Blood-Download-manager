@@ -1,0 +1,44 @@
+namespace blooddm
+
+// Shade just the small primary buttons, progress and footer. There is no
+// full-window animation or texture to allocate when the list is idle.
+priv fn primary(dc: u64, w: u64, r: Rect, bg: u32, p: Palette) needs { Win, Gdi } {
+    let radius = scale(9)
+    if Win.number(w, -21) != 0 { round_box(dc, r, radius, bg, bg)
+        return }
+    let top = blend(bg, p.white, 5)
+    let bottom = blend(bg, 0, 5)
+    if !smooth_box(dc, r, radius, top, bottom, top) { round_box(dc, r, radius, bg, bg) }
+}
+
+// Footer controls and the parent paint the same vertical gradient, so a
+// tick only needs to invalidate the text or the progress that changed.
+priv fn band(dc: u64, w: u64, area: Rect, p: Palette) needs { Win, Gdi } {
+    if Win.number(w, -21) != 0 { fill(dc, area, p.accent)
+        return }
+    let cool = Win.prop(w, wide("Neutral")) != 0
+    let top: u32 = if cool { 0x895e0a } else { 0x20219c }
+    let bottom: u32 = if cool { 0x533207 } else { 0x0c0a47 }
+    let h = area.bottom-area.top
+    for i in 0..h.to_u64() {
+        let color = blend(top, bottom, (i*64/h.to_u64()).to_u32())
+        fill(dc, box(area.left, area.top+i.to_i32(), area.right-area.left, 1), color)
+    }
+}
+
+// A highlight moves with the measured leading edge. A paused file has no
+// highlight and never advances speculatively.
+priv fn liquid(dc: u64, x: i32, y: i32, width: i32, portion: i32, paused: bool, p: Palette) needs { Win, Gdi } {
+    let h = scale(5)
+    round_box(dc, box(x, y, width, h), h/2, p.line, p.line)
+    let amount = width * portion / 1000
+    if amount <= 0 { return }
+    let color = if paused { p.sub } else { p.accent }
+    round_box(dc, box(x, y, amount, h), h/2, color, color)
+    if paused || amount < h { return }
+    let length = std.num.min(amount-h/2, scale(28))
+    for i in 0..length.to_u64() {
+        let mix = (i*60/length.to_u64()).to_u32()
+        fill(dc, box(x+amount-length+i.to_i32()-h/2, y+1, 1, h-2), blend(color, p.alert, mix))
+    }
+}

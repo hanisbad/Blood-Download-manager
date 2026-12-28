@@ -1,0 +1,114 @@
+namespace blooddm
+
+@repr(C)
+@derive(Copy)
+priv struct Offset {
+    internal: u64 = 0
+    internal_high: u64 = 0
+    position: u64
+    event: u64 = 0
+}
+
+priv shareable extern service Disk {
+    fn peer(op: u32, mut io: PeerState, @ptr source: [u16], @ptr stage: [u16], @ptr dest: [u16], @ptr expected: [u16], @ptr mut name: [u16], @ptr mut id: [u16]) -> u32 = "bdm_peer"
+    fn new_event(sa: u64, manual: i32, state: i32, name: u64) -> u64 = "CreateEventW"
+    fn read_pages(file: u64, addr: u64, n: u32, unused: u64, mut at: Offset) -> i32 = "ReadFile"
+    fn hash_pages(hash: u64, addr: u64, n: u32, flags: u32) -> i32 = "BCryptHashData"
+    fn put_offset(destination: u64, src: Offset, bytes: u64) = "RtlMoveMemory"
+    fn pages(addr: u64, len: u64, mode: u32, protect: u32) -> u64 = "VirtualAlloc"
+    fn free_pages(addr: u64, size: u64, how: u32) -> i32 = "VirtualFree"
+    fn write_pages(file: u64, addr: u64, n: u32, unused: u64, at: u64) -> i32 = "WriteFile"
+    fn wait_control(file: u64, mut offset: Offset, mut count: Count, wait: i32) -> i32 = "GetOverlappedResult"
+    fn async_control(file: u64, code: u32, flag: Count, len: u32, data: u64, size: u32, mut used: Count, mut offset: Offset) -> i32 = "DeviceIoControl"
+    fn set_eof(file: u64, kind: u32, end: Word, size: u32) -> i32 = "SetFileInformationByHandle"
+    fn error() -> u32 = "GetLastError"
+    fn control(file: u64, code: u32, flag: Count, length: u32, out: u64, size: u32, mut used: Count, ov: u64) -> i32 = "DeviceIoControl"
+    fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn read(file: u64, @ptr mut data: [u8], len: u32, mut used: Count, mut at: Offset) -> i32 = "ReadFile"
+    fn hash_provider(mut provider: Word, @ptr alg: [u16], implementation: u64, flags: u32) -> i32 = "BCryptOpenAlgorithmProvider"
+    fn hash_close(provider: u64, flags: u32) = "BCryptCloseAlgorithmProvider"
+    fn hash_create(provider: u64, mut hash: Word, obj: u64, n: u32, secret: u64, len: u32, flags: u32) -> i32 = "BCryptCreateHash"
+    fn hash_append(hash: u64, @ptr data: [u8], n: u32, flags: u32) -> i32 = "BCryptHashData"
+    fn hash_result(hash: u64, @ptr mut digest: [u8], n: u32, flags: u32) -> i32 = "BCryptFinishHash"
+    fn hash_destroy(hash: u64) = "BCryptDestroyHash"
+    fn write(file: u64, @ptr data: [u8], len: u32, mut used: Count, mut at: Offset) -> i32 = "WriteFile"
+    fn size(file: u64, @ptr mut bytes: [u64]) -> i32 = "GetFileSizeEx"
+    fn seek(file: u64, pos: i64, out: u64, way: u32) -> i32 = "SetFilePointerEx"
+    fn truncate(file: u64) -> i32 = "SetEndOfFile"
+    fn flush(file: u64) -> i32 = "FlushFileBuffers"
+    fn close(file: u64) = "CloseHandle"
+    fn move_file(@ptr src: [u16], @ptr dst: [u16]) -> i32 = "MoveFileW"
+    fn replace_file(@ptr src: [u16], @ptr dst: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn delete(@ptr path: [u16]) = "DeleteFileW"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    fn guid(@ptr mut data: [u64]) -> i32 = "CoCreateGuid"
+}
+
+priv fn job_id() -> u64 needs { Disk } {
+    let data = Vec.filled<u64>(2, 0)
+    if Disk.guid(mut data.items.slice_mut(0, 2)) != 0 { return std.perf.now_ns() }
+    data[0]
+}
+
+priv fn exists(path: str) -> bool needs { Disk } {
+    Disk.attributes(wide(path)) != std.u32.MAX
+}
+
+priv fn length(file: u64) -> u64 needs { Disk } {
+    let data = Vec.filled<u64>(1, 0)
+    if Disk.size(file, mut data.items.slice_mut(0, 1)) == 0 { return std.u64.MAX }
+    data[0]
+}
+
+priv fn resize(file: u64, n: u64) -> bool needs { Disk } {
+    Disk.seek(file, n.to_i64(), 0, 0) != 0 && Disk.truncate(file) != 0
+}
+
+// FSCTL_SET_SPARSE is advisory. Filesystems without it use ordinary allocation.
+priv fn sparse(file: u64, enabled: bool) needs { Disk } {
+    let used = Count {}
+    let _ = Disk.control(file, 0x900c4, Count { value: if enabled { 1 } else { 0 } }, 1, 0, 0, mut used, 0)
+}
+
+priv fn write_at(file: u64, data: [u8], pos: u64) -> bool needs { Disk } {
+    // The synchronous handle serializes writes. OVERLAPPED supplies an explicit
+    // 64-bit position per call, so no worker depends on a shared seek cursor.
+    let at = Offset { position: pos }
+    let used = Count {}
+    Disk.write(file, data, data.len().to_u32(), mut used, mut at) != 0 && used.value.to_u64() == data.len()
+}
+
+priv fn zone_mark(path: str) needs { Disk } {
+    let file = Disk.open(wide("$path:Zone.Identifier"), 0x40000000, 0, 0, 2, 0x80, 0)
+    if file == std.u64.MAX { return }
+    defer Disk.close(file)
+    let _ = write_at(file, "[ZoneTransfer]\r\nZoneId=3\r\n", 0)
+}
+
+priv fn discard_parts(job: Job) needs { Disk } {
+    if !job.bt_id.is_empty() {
+        let io = PeerState {}
+        let _ = peer_action(5,mut io,job)
+        return
+    }
+    Disk.delete(wide(staging(job)))
+    Disk.delete(wide(journal_path(job)))
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608) ?? std.bytes.Bytes.new()
+    data.to_str() ?? ""
+}
+
+priv fn save_text(path: str, value: str) -> bool needs { std.sys.Fs } {
+    let result = try std.sys.Fs.write_atomic(path, value)
+    result.is_ok()
+}
+
+priv fn next_name(folder: str, name: str) -> str needs { Disk } {
+    for i in 0..10000 {
+        let candidate = numbered(name, i)
+        if !exists(local_path(folder, candidate)) { return candidate }
+    }
+    ""
+}

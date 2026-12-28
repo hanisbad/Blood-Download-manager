@@ -1,0 +1,171 @@
+namespace blooddm
+
+// Window callbacks share the same locale without filesystem access on redraw.
+priv fn language_index(profile: str, installed: str) -> u64 {
+    let ids = language_ids()
+    for value in [profile.clone(), installed.clone()] {
+        let key = std.text.ascii_lower_str(value.replace("﻿", "").trim())
+        for i in 0..ids.len() {
+            if std.text.ascii_lower_str(ids[i]) == key { return i }
+        }
+    }
+    0
+}
+
+priv fn program_directory() -> str needs { Bridge } {
+    let path = this_exe()
+    let parts = path.split("\\")
+    path[0..path.len()-parts[parts.len()-1].len()].clone()
+}
+
+priv fn installed_file(name: str) -> str needs { Bridge, std.sys.Fs } {
+    let dir = program_directory()
+    if dir.is_empty() { "" } else { read_text(local_path(dir,name)) }
+}
+
+priv fn initial_language(root: str) -> u64 needs { Bridge, std.sys.Fs } {
+    language_index(read_text(local_path(root,"language.txt")), installed_file("language.txt"))
+}
+
+priv fn locale(w: u64) -> u64 needs { Win } {
+    Win.prop(w,wide("Language"))
+}
+
+priv fn set_language(w: u64, index: u64) needs { Win } {
+    if index == 0 { let _ = Win.remove_prop(w,wide("Language")) }
+    else { let _ = Win.set_prop(w,wide("Language"),index) }
+}
+
+priv fn message_key(s: str) -> u64 {
+    match s {
+        "Complete" => message_id("Finished")
+        "All Downloads" => message_id("All downloads")
+        "File Name" => message_id("File name")
+        "Stop All" => message_id("Stop all")
+        "Start Queue" => message_id("Start queue")
+        "Stop Queue" => message_id("Stop queue")
+        "Add torrent" => message_id("Add Torrent")
+        "Start main download queue" => message_id("Start queue")
+        "Stop main download queue" => message_id("Stop queue")
+        "Retry failed downloads" => message_id("Retry failed")
+        "Open scheduler" => message_id("Scheduler")
+        "Open download folder" => message_id("Open folder")
+        "Delete Completed" | "Delete completed" => message_id("Clear finished")
+        "Delete Missing" => message_id("Delete missing files from list")
+        "Speed limiter" => message_id("Speed limit")
+        "Find by file name" => message_id("Find downloads by file name")
+        "Remove from list" | "Remove selected" => message_id("Delete from list")
+        "Choose folder" => message_id("Choose a folder")
+        "Archives" => message_id("Compressed")
+        "Videos" => message_id("Video")
+        "Pausing…" => message_id("Pausing")
+        "Paste a magnet link or browse for a .torrent file." => message_id("Paste a magnet link or choose a .torrent file")
+        "Could not save the queue. Check free space." => message_id("Could not save the queue")
+        "Choose where to save new downloads" => message_id("Choose a folder")
+        "Choose another folder in Options or change the save folder." | "Choose another download folder and try again." => message_id("Choose another folder")
+        "Show folder" => message_id("Open folder")
+        "Use a direct HTTP or HTTPS link." => message_id("Enter a direct file link starting with https:// or http://.")
+        "There are no completed entries to remove." => message_id("No completed downloads")
+        "No missing files were found. Unavailable folders are skipped." => message_id("No missing files")
+        "No finished files here" => message_id("No finished downloads")
+        _ => message_id(s)
+    }
+}
+
+priv fn translated(index: u64, source: str) -> str {
+    if index == 0 || source.is_empty() { return source.clone() }
+    if source.starts_with("Average ") { return source.replace("Average ", "${translated(index,"Average")} ") }
+    if source == "Register Blood Download Manager for this Windows user? The extension can send direct file links to the app. You can turn it off in the extension popup." {
+        let prompt = translated(index,"Allow the Blood extension to send direct file links to this app for your Windows account?")
+        return "$prompt ${translated(index,"You can turn it off in the extension popup.")}"
+    }
+    if source.ends_with("Chrome?") || source.ends_with("Firefox?") || source.ends_with("Chrome") || source.ends_with("Firefox") {
+        let browser = if source.contains("Chrome") { "Chrome" } else { "Firefox" }
+        if source == "Connect $browser?" { return translated(index,"Connect {browser}?").replace("{browser}",browser) }
+        if source == "Could not connect $browser" { return translated(index,"Could not connect {browser}").replace("{browser}",browser) }
+        if source == "Finish in $browser" { return translated(index,"Finish in {browser}").replace("{browser}",browser) }
+    }
+    let key = message_key(source)
+    if key == 0 { return source.clone() }
+    message_row(key).split("|").get_cloned(index) ?? source.clone()
+}
+
+priv fn tr(w: u64, source: str) -> str needs { Win } {
+    translated(locale(w),source)
+}
+
+// Only static captions have a key. Never replace user input on a language change.
+priv fn remember_message(target: u64, source: str) needs { Win } {
+    if source.is_empty() { return }
+    let key = message_key(source)
+    if key != 0 { let _ = Win.set_prop(target,wide("MessageKey"),key) }
+}
+
+priv fn menu_text(w: u64, source: str) -> Vec<u16> needs { Win } {
+    if locale(w) == 0 { return wide(source) }
+    if source == "&About Blood Download Manager" { return wide("${tr(w,"About")} Blood Download Manager") }
+    if source == "1 connection" { return wide("1") }
+    if source.starts_with("Up to ") { return wide(source.replace("Up to ","≤ ").replace(" connections","")) }
+    if source == "&Resume or retry" { return wide("${tr(w,"Resume")} / ${tr(w,"Retry")}") }
+    if source == "Pause / resume &all" || source == "Pause or resume all" { return wide("${tr(w,"Pause all")} / ${tr(w,"Resume all")}") }
+    if source == "Queue and file &types…" { return wide("${tr(w,"Queue")} / ${tr(w,"File type")}…") }
+    let parts = source.split("\t")
+    let name = parts[0].replace("&","")
+    let ellipsis = name.ends_with("…") && message_key(name) == 0
+    let text = tr(w,if ellipsis { name.replace("…","") } else { name })
+    if ellipsis { text.push("…") }
+    if parts.len() == 2 { text.push("\t${parts[1]}") }
+    wide(text)
+}
+
+priv fn language_menu(w: u64, menu: u64) needs { Win } {
+    let sub = Win.popup()
+    let names = language_names()
+    for i in 0..names.len() {
+        Win.append(sub,if i == locale(w) { 8 } else { 0 },4000+i,wide(names[i]))
+    }
+    Win.append(menu,16,sub,wide(tr(w,"Language")))
+}
+
+priv fn choose_language(mut a: App, index: u64) needs { Win, Gdi, std.sys.Fs } {
+    let w = a.view.w
+    let ids = language_ids()
+    if index >= ids.len() { return }
+    if !save_text(local_path(a.root,"language.txt"),ids[index]) {
+        inform(w,"Language","Could not save the language.")
+        return
+    }
+    set_language(w,index)
+    desk_caption_sizes(a.view)
+    for i in 100..384 {
+        let target = Win.ctrl(w,i.to_i32())
+        if target == 0 { continue }
+        let key = Win.prop(target,wide("MessageKey"))
+        if key != 0 {
+            let text = message_row(key).split("|").get_cloned(index) ?? ""
+            if !text.is_empty() { label(w,i.to_i32(),text) }
+        }
+    }
+    Win.free_menu(a.view.menu)
+    a.view.menu = build_menu(w)
+    if a.view.prompt != 0 { translate_save(save_dialog(w),index) }
+    if a.view.bar != 0 {
+        label(w,337,match a.view.bar { 1 => "Add URL", 2 => "Find downloads by file name", _ => "Paste a magnet link or choose a .torrent file" })
+    }
+    appearance(w,a.lib)
+    layout(a.view)
+    let _ = Win.redraw(w,client(w),0,0x85)
+}
+
+test "desktop language precedence and safe English fallback" {
+    assert language_index("","﻿id\r\n") == 10
+    assert language_index("ja","id") == 5
+    assert language_index("bad","pt-br") == 4
+    assert language_index("garbage","other") == 0
+    assert translated(10,"Downloads") == "Unduhan"
+    assert translated(10,"Unknown text") == "Unknown text"
+    assert translated(999,"Pause") == "Pause"
+    for i in 0..language_ids().len() {
+        assert !translated(i,"Paused").is_empty()
+    }
+}

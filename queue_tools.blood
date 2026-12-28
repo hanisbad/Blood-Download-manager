@@ -1,0 +1,189 @@
+namespace blooddm
+
+priv fn category_title(category: u64) -> str {
+    match category {
+        1 => "Documents"
+        2 => "Archives"
+        3 => "Audio"
+        4 => "Videos"
+        5 => "Images"
+        6 => "Programs"
+        7 => "Other"
+        8 => "Torrents"
+        _ => "All files"
+    }
+}
+
+priv fn job_category(job: Job) -> u64 {
+    if job.category >= 1 && job.category <= 7 { job.category } else { file_group(job.name) }
+}
+
+priv fn file_group(name: str) -> u64 {
+    match file_icon(name) {
+        7 | 10 | 11 | 12 | 14 | 18 => 1
+        5 | 16 => 2
+        8 => 3
+        6 => 4
+        9 => 5
+        13 => 6
+        _ => 7
+    }
+}
+
+priv fn batch_hint() -> str { "Paste one HTTP or HTTPS link per line." }
+
+priv fn create_queue_tools(v: View) needs { Win } {
+    // Multiline, Return inserts a line break, vertical scrollbar, tab stop.
+    let edit = control(v.w, 230, "EDIT", 0x211044, "", v.fonts[0])
+    let _ = Win.send(edit, 197, 0x7ffffffe, 0)
+    let pad = scale(9).to_u64()
+    let _ = Win.send(edit, 0xd3, 3, pad | (pad << 16))
+    add_button(v, 231, "Add to queue")
+    add_button(v, 232, "Back")
+    add_text(v, 233, batch_hint(), 0, 0)
+}
+
+priv fn layout_queue_tools(v: View, x: i32, top: i32, width: i32) needs { Win } {
+    let w = v.w
+    for id in 230..234 { show(w, id.to_i32(), v.page == 6) }
+    if v.page != 6 { return }
+    let bottom = client(w).bottom - scale(60)
+    place(w, 233, x, top, width, scale(28))
+    place(w, 230, x, top+scale(34), width, bottom-top-scale(48))
+    place(w, 232, x+width-scale(238), bottom, scale(88), scale(40))
+    place(w, 231, x+width-scale(140), bottom, scale(140), scale(40))
+}
+
+priv fn timer_title(minutes: u64) -> str {
+    if minutes == 0 { "Not set" } else { "$minutes min" }
+}
+
+priv fn queue_settings(a: App) needs { Win } {
+    let w = a.view.w
+    let failed: u64 = 0
+    for job in a.lib.jobs {
+        if job.state == "Failed" { failed += 1 }
+    }
+    option(w, 220, "Add links", "Paste several file links at once.", "Open")
+    option(w, 221, "File type filter", "Show only matching downloads in the list.", category_title(a.view.category))
+    option(w, 222, "Resume timer", "Resume all paused files once while the app is open.", timer_title(a.view.start_in))
+    option(w, 223, "Pause timer", "Pause all downloads once while the app is open.", timer_title(a.view.stop_in))
+    option(w, 224, "Retry failed", "Try all failed downloads again.", if failed == 0 { "None" } else { "${tr(w,"Retry")} $failed" })
+}
+
+priv fn queue_choice(w: u64, id: u64, current: u64) -> u64 needs { Win } {
+    let menu = Win.popup()
+    defer Win.free_menu(menu)
+    let options: Vec<u64> = if id == 221 { [0u64,1,2,3,4,5,6,7] } else { [0u64,1,5,10,15,30,60,120,240] }
+    for n in options {
+        let name = if id == 221 { category_title(n) } else if n == 0 { "Off" } else if locale(w) == 0 { "In $n min" } else { "$n min" }
+        Win.append(menu, if n == current { 8 } else { 0 }, n+1, wide(tr(w,name)))
+    }
+    let rect = Rect {}
+    Win.bounds(Win.ctrl(w, id.to_i32()), mut rect)
+    Win.track(menu, 0x10a, rect.right, rect.top, w, 0).to_u64()
+}
+
+priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
+    let w = a.view.w
+    let edit = Win.ctrl(w, 230)
+    let lines = caption(edit).split("\n")
+    let start = a.lib.jobs.len()
+    let filter = a.view.filter
+    let category = a.view.category
+    let selected_new = a.view.select_new
+    let error = ""
+    for i in 0..lines.len() {
+        let url = lines[i].trim()
+        if url.is_empty() { continue }
+        if !enqueue(mut a, url, "") {
+            error = if endpoint(url).is_none() { tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","${i+1}") }
+                else { tr(w,"Could not reserve a file name for line {n}.").replace("{n}","${i+1}") }
+            break
+        }
+    }
+    // The scheduler runs after this command returns. Commit the entire list
+    // once, or restore the original queue and leave the input editable.
+    if error.is_empty() {
+        if a.lib.jobs.len() == start { error = "Enter at least one link." }
+        else {
+            persist(mut a)
+            if a.save_failed { error = "Could not save the queue. Check free space." }
+        }
+    }
+    if !error.is_empty() {
+        while a.lib.jobs.len() > start {
+            let _ = a.lib.jobs.pop() ?? Job { id: 0, url: "", folder: "", name: "" }
+        }
+        a.view.filter = filter
+        a.view.category = category
+        a.view.select_new = selected_new
+        label(w, 233, error)
+        Win.focus(edit)
+        return
+    }
+    a.view.category = 0
+    Win.set_text(edit, wide(""))
+    navigate(mut a.view, 0)
+}
+
+priv fn queue_command(mut a: App, id: u64, m: Meter) needs { Win, Disk, std.sys.Fs } {
+    let w = a.view.w
+    if id == 7 || id == 8 {
+        // A stopped timer may still have a message in the window queue.
+        if (id == 7 && a.view.start_in == 0) || (id == 8 && a.view.stop_in == 0) { return }
+        Win.stop_timer(w, id)
+        if id == 7 {
+            a.view.start_in = 0
+            for job in mut a.lib.jobs {
+                if job.state == "Paused" { job.state = "Queued" }
+            }
+            if a.view.filter == 3 { a.view.filter = 0 }
+        } else {
+            a.view.stop_in = 0
+            pause_all(mut a, m)
+        }
+        persist(mut a)
+        return
+    }
+    if a.view.page == 6 {
+        if id == 231 { submit_batch(mut a) }
+        else if id == 232 { navigate(mut a.view, 5) }
+        return
+    }
+    if a.view.page != 5 { return }
+    if id == 220 {
+        label(w, 233, batch_hint())
+        navigate(mut a.view, 6)
+    } else if id == 221 {
+        let choice = queue_choice(w, id, a.view.category)
+        if choice == 0 { return }
+        a.view.category = choice-1
+        navigate(mut a.view, 0)
+    } else if id == 222 || id == 223 {
+        let choice = queue_choice(w, id, if id == 222 { a.view.start_in } else { a.view.stop_in })
+        if choice == 0 { return }
+        let minutes = choice-1
+        let key: u64 = if id == 222 { 7 } else { 8 }
+        if minutes == 0 { Win.stop_timer(w, key) }
+        else if Win.timer(w, key, (minutes*60000).to_u32(), 0) == 0 {
+            inform(w,"Queue timer","Windows could not start the timer.")
+            return
+        }
+        if id == 222 { a.view.start_in = minutes } else { a.view.stop_in = minutes }
+    } else if id == 224 {
+        let changed = false
+        for job in mut a.lib.jobs {
+            if job.state != "Failed" { continue }
+            job.state = "Queued"
+            job.detail = ""
+            changed = true
+        }
+        if !changed { return }
+        file_mode(mut a.view, false)
+        a.view.filter = 0
+        a.view.category = 0
+        persist(mut a)
+        navigate(mut a.view, 0)
+    }
+}

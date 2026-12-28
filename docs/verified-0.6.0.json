@@ -1,0 +1,75 @@
+{
+  "version": "0.6.0",
+  "date": "2026-12-28",
+  "os": "Windows x64 10.0.26300",
+  "dpi": 120,
+  "desktop_suite_seconds": {
+    "transfers": 5.3,
+    "retry": 3.1,
+    "large_paths": 6.7,
+    "handoff_visibility": 2.6,
+    "queue_speed": 2.9,
+    "stalls": 5.5,
+    "desktop": 11.9,
+    "folders": 3.3,
+    "checksummed": 8.3,
+    "files": 3,
+    "limits": 9.9,
+    "layout": 8.7,
+    "queue_tools": 7.2,
+    "waves": 13.8,
+    "appearance": 4.1,
+    "host": 1.6,
+    "languages_live": 2.2,
+    "classic_live": 19.4
+  },
+  "sha256": {
+    "BloodDM.exe": "b339f3454bc5e3d4785baf5f8337c3e0a94c9b48ab461cff67d18af14212fc7a",
+    "BloodPeer.dll": "09a139227a569e3d58920d8f7a238a64857336daf982a624521244ff57befe3c",
+    "prior_desktop": "8e9d7f0b66fafd231bec06f356967b8d69c586dcf7df4c90d37d9ece464adab7"
+  },
+  "warm_startup_ms": {
+    "candidate": [
+      118.96,
+      136.73,
+      120.95,
+      106.54,
+      130.3,
+      109.12,
+      101.76,
+      135.41,
+      117.13,
+      106.05,
+      104.85,
+      112.72,
+      107.16,
+      116.97,
+      106.36,
+      110.73
+    ],
+    "prior_desktop": [
+      130.11,
+      121.75,
+      127.22,
+      117.71,
+      128.05,
+      124.33,
+      119.45,
+      131.42,
+      131.26,
+      150.48,
+      127.07,
+      141.22,
+      143.87,
+      118.28,
+      126.08,
+      125.14
+    ]
+  },
+  "loopback_1gib": [
+    "1 GiB Blood: 3.794s, 269.88 MiB/s, RSS 75.22 MiB, CPU 1875 ms, peak 8, requests 9, SHA-256 OK",
+    "1 GiB Blood: 3.612s, 283.46 MiB/s, RSS 75.07 MiB, CPU 1703 ms, peak 8, requests 9, SHA-256 OK",
+    "1 GiB Blood: 3.578s, 286.19 MiB/s, RSS 75.11 MiB, CPU 1765 ms, peak 8, requests 10, SHA-256 OK",
+    "summary {'Blood': {'median_s': 3.6124, 'median_MiB_s': 283.46}}"
+  ]
+}

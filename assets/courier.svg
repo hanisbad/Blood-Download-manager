@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="126" viewBox="0 0 100 126">
+  <!-- The feet of the silhouette sit behind the top edge of the status bar. -->
+  <defs>
+    <radialGradient id="body" gradientUnits="userSpaceOnUse" cx="35" cy="60" r="70" gradientTransform="translate(0 -17) scale(1 1.283)">
+      <stop stop-color="#cc3130"/>
+      <stop offset=".28" stop-color="#b42a29"/>
+      <stop offset=".73" stop-color="#871c1c"/>
+      <stop offset="1" stop-color="#470a0c"/>
+    </radialGradient>
+    <path id="shape" d="M52.4 0C51.7 23 0 54.6 0 88.9C0 103.6 6.4 116.9 18.3 126H81.7C93.7 116.9 100 103.1 100 88.9C100 54.7 52.9 22.2 52.4 0Z"/>
+  </defs>
+  <g id="drop">
+    <use href="#shape" fill="url(#body)"/>
+    <path d="M16.3 74.7C19.4 65.7 26 58.1 34.9 50.8" fill="none" stroke="#f69390" opacity=".7" stroke-width="3.9" stroke-linecap="round"/>
+  </g>
+  <g id="awake">
+    <circle cx="33.7" cy="76.9" r="12.4" fill="#eee8e4"/>
+    <circle cx="67.5" cy="74.6" r="15.7" fill="#eee8e4"/>
+    <circle cx="33.9" cy="75.8" r="5.1"/>
+    <circle cx="67.7" cy="73" r="5.9"/>
+  </g>
+  <g id="asleep" display="none">
+    <circle cx="33.7" cy="76.9" r="13.9" fill="#7e1a1a"/>
+    <circle cx="67.5" cy="74.6" r="17.2" fill="#7e1a1a"/>
+    <path d="M22.3 79.1Q33.3 85.6 44.8 79.1M53.8 78.1Q67.5 85.5 81.2 78.1" fill="none" stroke="#290304" stroke-width="3.1" stroke-linecap="round"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M24.8 101.8Q52 119 77.8 99.4" stroke="#190103" stroke-width="3.6"/>
+    <path d="M33.7 99.5L32.4 111.7M43.9 103L43.3 115.7M54 104.4L55.3 115M63.6 100.6L66 111.9" stroke="#eee8e4" stroke-width="2.3"/>
+  </g>
+</svg>

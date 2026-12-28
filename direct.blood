@@ -1,0 +1,141 @@
+namespace blooddm
+
+// Page-aligned buffers travel straight from WinHTTP to the file. Small
+// buffers alternate while large buffers are reused after completion.
+// Each lane has at most one outstanding disk operation.
+// Nothing points into a moving Blood collection across an asynchronous call.
+priv struct Direct {
+    base_address: u64 = 0
+    capacity: u64 = 0
+    alternate: bool = false
+    dual: bool = false
+    continue_read: bool = false
+    pending: u64 = 0
+    padded: u64 = 0
+    section: u64 = 0
+    // A read can finish before its preceding write. Defer just this lane.
+    waiting: bool = false
+    ready_bytes: u64 = 0
+}
+
+priv fn aligned_at(size: u64, count: u64, part: u64, aligned: bool) -> u64 {
+    let at = boundary(size,count,part)
+    if aligned && part != count { at - at % 4096 } else { at }
+}
+
+priv fn direct_capacity(size: u64, index: u64) -> u64 {
+    if size < 33554432 { return if index < 8 { 1048576 } else { 524288 } }
+    if size < 268435456 { return if index < 8 { 4194304 } else { 524288 } }
+    if index >= 8 { return 2097152 }
+    8388608
+}
+
+priv fn prepare_direct(mut io: Direct, capacity: u64) -> bool needs { Disk } {
+    if io.base_address != 0 { return true }
+    io.dual = capacity <= 1048576
+    io.base_address = Disk.pages(0,(if io.dual { capacity*2 } else { capacity })+4096,0x3000,4)
+    io.capacity = capacity
+    io.base_address != 0
+}
+
+priv fn release_direct(io: Direct) needs { Disk } {
+    if io.base_address != 0 { let _ = Disk.free_pages(io.base_address,0,0x8000) }
+}
+
+priv fn incoming(io: Direct) -> u64 {
+    io.base_address + 4096 + (if io.alternate { io.capacity } else { 0 })
+}
+
+priv fn record_bytes(mut j: Journal, section: u64, n: u64, m: Meter) {
+    j.written[section] += n
+    let _ = m.writes.fetch_add(1,.Relaxed)
+    let _ = m.done.fetch_add(n,.Relaxed)
+    let _ = m.parts[section*8/j.written.len()].fetch_add(n,.Relaxed)
+}
+
+priv fn complete_write(mut io: Direct, mut j: Journal, m: Meter, received: u64, success: bool) -> bool {
+    let ok = success && io.pending != 0 && received == io.padded
+    if ok { record_bytes(mut j,io.section,io.pending,m) }
+    io.pending = 0
+    ok
+}
+
+priv fn submit_write(file: u64, mut io: Direct, pos: u64, n: u64, section: u64) -> bool needs { Disk } {
+    if io.pending != 0 || n == 0 || n > io.capacity || pos % 4096 != 0 { return false }
+    let length = ((n+4095)/4096)*4096
+    Disk.put_offset(io.base_address,Offset { position: pos },32)
+    if Disk.write_pages(file,incoming(io),length.to_u32(),0,io.base_address) == 0 && Disk.error() != 997 { return false }
+    io.pending = n
+    io.padded = length
+    io.section = section
+    if io.dual { io.alternate = !io.alternate }
+    true
+}
+
+priv fn raw_size(file: u64, size: u64) -> bool needs { Disk } {
+    Disk.set_eof(file,6,Word { value: size },8) != 0
+}
+
+// Overlapped FSCTL calls have the same lifetime rules as writes. This
+// control has no competing operation on the file, so hEvent may be null.
+priv fn direct_sparse(file: u64, enabled: bool) -> bool needs { Disk } {
+    let used = Count {}
+    let at = Offset { position: 0 }
+    let arg = Count { value: if enabled { 1 } else { 0 } }
+    let ok = Disk.async_control(file,0x900c4,arg,1,0,0,mut used,mut at) != 0 ||
+        (Disk.error() == 997 && Disk.wait_control(file,mut at,mut used,1) != 0)
+    keep(arg)
+    ok
+}
+
+priv struct OutputFile {
+    file: u64 = 0
+    direct: bool = false
+}
+
+// Legacy journals and speed-limited pauses may end between sectors. Keep
+// those offsets intact and use regular writes in that case.
+priv fn resumable_direct(j: Journal) -> bool {
+    if !j.aligned || j.written.is_empty() { return false }
+    let count = j.written.len()
+    for i in 0..count {
+        let next = aligned_at(j.size,count,i,true)+j.written[i]
+        if next != j.size && next%4096 != 0 { return false }
+    }
+    true
+}
+
+priv fn open_checkpoint(mut output: OutputFile, job: Job, tag: str, size: u64) needs { Disk, std.sys.Fs } {
+    let saved = try std.json.decode<Journal>(read_text(journal_path(job)))
+    let .Ok(j) = move saved else { return }
+    if !verified(j,job.id,tag,size) || !resumable_direct(j) { return }
+    let file = Disk.open(wide(staging(job)),0xc0000000,0,0,3,0x60200080,0)
+    if file == std.u64.MAX { return }
+    if length(file) != size { Disk.close(file)
+        return }
+    output.file = file
+    output.direct = true
+}
+
+priv fn ensure_output(mut output: OutputFile, path: str, direct: bool) -> bool needs { Disk } {
+    if output.file != 0 {
+        if !output.direct || direct { return true }
+        Disk.close(output.file)
+        output.file = 0
+        output.direct = false
+    }
+    // Never open the destination itself. CREATE_NEW for direct I/O ensures
+    // it cannot adopt an existing partial from a different journal.
+    if direct {
+        let file = Disk.open(wide(path),0xc0000000,0,0,1,0x60200080,0)
+        if file != std.u64.MAX {
+            output.file = file
+            output.direct = true
+            return true
+        }
+    }
+    let file = Disk.open(wide(path),0xc0000000,0,0,4,0x00200080,0)
+    if file == std.u64.MAX { return false }
+    output.file = file
+    true
+}

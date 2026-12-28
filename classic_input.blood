@@ -1,0 +1,162 @@
+namespace blooddm
+
+priv fn tree_expand(mut v: View, id: i32, mode: u64) needs { Win } {
+    let open = if id == 317 { v.all_open } else if id == 324 { v.unfinished_open }
+        else if id == 325 { v.finished_open } else { v.queues_open }
+    let next = if mode == 0 { !open } else { mode == 2 }
+    if id == 317 { v.all_open = next }
+    else if id == 324 { v.unfinished_open = next }
+    else if id == 325 { v.finished_open = next }
+    else { v.queues_open = next }
+    layout(v)
+    Win.focus(Win.ctrl(v.w,id))
+}
+
+priv fn tree_step(w: u64, id: i32, forwards: bool) needs { Win } {
+    let items = tree_order()
+    let previous: u64 = 0
+    let found = false
+    for i in 0..items.len() {
+        let current = Win.ctrl(w,node_id(items[i]))
+        if Win.visible(current) == 0 { continue }
+        if found {
+            Win.focus(current)
+            Win.post(w,0x8001,node_id(items[i]).to_u64(),0)
+            return
+        }
+        if Win.id(current) == id {
+            if !forwards {
+                if previous != 0 { Win.focus(previous)
+                    Win.post(w,0x8001,Win.id(previous).to_u64(),0) }
+                return
+            }
+            found = true
+        }
+        previous = current
+    }
+}
+
+priv fn begin_drag(mut v: View, child: u64, key: u64, start: i32, current: i32) needs { Win } {
+    v.dragging = key
+    v.drag_start = start
+    v.drag_value = current
+    Win.capture(child)
+}
+
+priv fn drag_desk(mut a: App, x: i32) needs { Win } {
+    let w = a.view.w
+    let key = a.view.dragging
+    let delta = x-a.view.drag_start
+    if key == 1 {
+        let size = std.num.min(client(w).right-px(365),std.num.max(px(139),a.view.drag_value+delta))
+        a.view.tree_width = std.num.min(720,(size*120+Win.dpi()/2)/Win.dpi())
+        a.lib.tree_width = a.view.tree_width.to_u64()
+        layout(a.view)
+    } else if key == 2 {
+        let width = desk_width(w)
+        let edges = desk_cols(w,width)
+        let total = edges[edges.len()-1]
+        let thumb = desk_thumb(width,total,0)
+        let track = std.num.max(1,width-px(44)-(thumb.right-thumb.left))
+        scroll_to(w,a.view.drag_value+delta*(total-width)/track)
+    } else if key >= 10 {
+        let i = key-10
+        let size = ((a.view.drag_value+delta)*120+Win.dpi()/2)/Win.dpi()
+        let min_width = if i == 2 { 24 } else if i == 0 { 57 } else { 62 }
+        let value = std.num.max(min_width,std.num.min(1600,size)).to_u64()
+        let _ = Win.set_prop(w,wide("Col$i"),value)
+        if a.lib.widths.len() <= i {
+            a.lib.widths.reserve(i+1-a.lib.widths.len())
+            while a.lib.widths.len() <= i { a.lib.widths.push(0) }
+        }
+        a.lib.widths[i] = value
+        invalidate_grid(w)
+    }
+}
+
+priv fn header_press(mut a: App, msg: Message, x: i32) -> bool needs { Win } {
+    let w = a.view.w
+    let width = desk_width(w)
+    let edges = desk_cols(w,width)
+    let pos = x+scroll_x(w,edges,width)
+    for i in 0..edges.len()-1 {
+        let end = edges[i+1]
+        if pos >= end-px(4) && pos <= end+px(3) {
+            let _ = Win.set_cursor(Win.cursor(0,32644))
+            if msg.code == 0x201 { begin_drag(mut a.view,msg.window,10+i,x,end-edges[i]) }
+            return true
+        }
+        if pos >= end { continue }
+        if msg.code == 0x200 { return false }
+        if msg.code == 0x204 || (has_filter(i) && pos >= end-px(22)) {
+            let r = Rect {}
+            Win.bounds(msg.window,mut r)
+            desk_filter(a.view,i,r.left+x,r.bottom)
+        } else if msg.code == 0x201 {
+            let command = desk_sort(i)
+            if command != 0 { Win.post(w,0x8001,command,0) }
+            else if has_filter(i) { desk_filter(a.view,i,msg.x,msg.y) }
+        }
+        return true
+    }
+    false
+}
+
+priv fn desk_pointer(mut a: App, msg: Message) -> bool needs { Win, std.sys.Fs } {
+    let w = a.view.w
+    if !desk(a.view) || notice_kind(w) != 0 { return false }
+    let id = Win.id(msg.window)
+    let x = signed_coord(msg.b)
+    if a.view.dragging != 0 && (msg.code == 0x200 || msg.code == 0x202) {
+        if msg.code == 0x202 || msg.a & 1 == 0 {
+            if msg.code == 0x202 { drag_desk(mut a,x) }
+            let key = a.view.dragging
+            a.view.dragging = 0
+            Win.release_mouse()
+            if key != 2 { persist(mut a) }
+        } else { drag_desk(mut a,x) }
+        return true
+    }
+    let tree = (id >= 317 && id <= 326) || (id >= 370 && id <= 374)
+    let branch = id == 317 || (id >= 324 && id <= 326)
+    let left = msg.a == 37
+    let right = msg.a == 39
+    if msg.code == 0x100 && tree && (msg.a == 38 || msg.a == 40) {
+        tree_step(w,id,msg.a == 40)
+        return true
+    }
+    if branch && ((msg.code == 0x201 && x <= px(28)) || (msg.code == 0x100 && (left || right))) {
+        tree_expand(mut a.view,id,if msg.code == 0x201 { 0 } else if left { 1 } else { 2 })
+        desk_data(a.view,a.lib)
+        return true
+    }
+    if id != 330 && id != 331 && id != 333 && id != 121 { return false }
+    if msg.code != 0x201 && msg.code != 0x200 && msg.code != 0x100 && msg.code != 0x204 &&
+        msg.code != 0x20e && msg.code != 0x20a { return false }
+    if id == 333 {
+        if msg.code == 0x201 { begin_drag(mut a.view,msg.window,1,x,pane_width(a.view))
+            return true }
+        if msg.code == 0x200 { let _ = Win.set_cursor(Win.cursor(0,32644))
+            return true }
+    }
+    if id == 330 && (msg.code == 0x200 || msg.code == 0x201 || msg.code == 0x204) {
+        return header_press(mut a,msg,x)
+    }
+    let wheel = msg.code == 0x20e || (msg.code == 0x20a && msg.a & 4 != 0)
+    if !wheel && !(msg.code == 0x100 && (right || left)) && !(id == 331 && msg.code == 0x201) { return false }
+    let width = desk_width(w)
+    let edges = desk_cols(w,width)
+    let total = edges[edges.len()-1]
+    let value = scroll_x(w,edges,width)
+    if wheel {
+        let amount = signed_coord(msg.a >> 16)*px(64)/120
+        scroll_to(w,value+(if msg.code == 0x20e { amount } else { -amount }))
+    } else if msg.code == 0x100 { scroll_to(w,value+(if left { -px(75) } else { px(75) })) }
+    else {
+        let thumb = desk_thumb(width,total,value)
+        if x < thumb.left { scroll_to(w,value-width*2/3) }
+        else if x > thumb.right { scroll_to(w,value+width*2/3) }
+        else { begin_drag(mut a.view,msg.window,2,x,value) }
+    }
+    true
+}

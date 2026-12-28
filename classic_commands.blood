@@ -1,0 +1,156 @@
+namespace blooddm
+
+priv fn clear_desk_filter(mut v: View) needs { Win } {
+    v.size_filter = 0
+    v.filter = 0
+    v.category = 0
+    v.query = ""
+    label(v.w,130,"")
+}
+
+priv fn reset_desk(mut a: App) needs { Win } {
+    let w = a.view.w
+    a.lib.widths.clear()
+    for i in 0..13 { let _ = Win.remove_prop(w,wide("Col$i")) }
+    let _ = Win.remove_prop(w,wide("ScrollX"))
+    a.lib.tree_width = 178
+    a.view.tree_width = 178
+    layout(a.view)
+    invalidate_grid(w)
+}
+
+priv fn desk_command(mut a: App, id: u64, m: Meter) needs { Win, Shell, Disk, Bridge, std.sys.Fs } {
+    let w = a.view.w
+    if id == 341 {
+        file_mode(mut a.view,false)
+        full_view(mut a.view)
+        // Apply the other layout's defaults only to an untouched starting frame.
+        // Preserve custom dimensions, the monitor and maximized state.
+        let r = Rect {}
+        Win.bounds(w,mut r)
+        let start = default_frame(work_area(Win.monitor(w,2)),false,a.view.classic)
+        let initial = Win.zoom(w) == 0 && r.left == start.left && r.top == start.top &&
+            r.right == start.right && r.bottom == start.bottom
+        a.lib.classic = !a.lib.classic
+        a.view.classic = a.lib.classic
+        a.view.bar = 0
+        clear_desk_filter(mut a.view)
+        courier_state(mut a.view,0,0,false)
+        if initial { restore_frame(a.view) }
+        layout(a.view)
+        Win.focus(Win.ctrl(w,if desk(a.view) { 121 } else { 103 }))
+        persist(mut a)
+        return
+    }
+    if id >= 317 && id <= 326 || id >= 370 && id <= 374 {
+        let i = if id >= 370 { id-360 } else { id-317 }
+        if i == 0 { clear_desk_filter(mut a.view) }
+        a.view.category = tree_category(i)
+        a.view.filter = match i { 7 => 1, 8 | 14 => 2, 9 | 13 => 6, 10 => 4, 11 => 3, 12 => 5, _ => 0 }
+        Win.focus(Win.ctrl(w,id.to_i32()))
+        return
+    }
+    let i = selected(a.view)
+    match id {
+        162 | 163 | 164 | 168 | 170 | 303 | 312 | 314 => desk_menu(a,id)
+        301 => Win.post(w,0x8001,101,0)
+        302 => {
+            if a.view.prompt != 0 { return }
+            a.view.bar = 3
+            label(w,337,"Paste a magnet link or choose a .torrent file")
+            label(w,103,"")
+            layout(a.view)
+            Win.focus(Win.ctrl(w,103))
+        }
+        304 | 305 | 307 | 338 => {
+            row_action(mut a,if id == 304 { 115 } else if id == 305 { 116 } else if id == 307 { 117 } else { 123 },m)
+            persist(mut a)
+        }
+        306 | 313 => { pause_all(mut a,m)
+            persist(mut a) }
+        308 | 309 => {
+            let n: u64 = 0
+            for job in a.lib.jobs {
+                if job.state == "Finished" && (id == 308 || missing_record(job)) { n += 1 }
+            }
+            if n == 0 {
+                inform(w,if id == 308 { "No completed downloads" } else { "No missing files" },
+                    if id == 308 { "There are no completed entries to remove." } else { "No missing files were found. Unavailable folders are skipped." })
+                return
+            }
+            let what = if n == 1 { "1 entry" } else { "$n entries" }
+            notice(w,if id == 308 { 3 } else { 4 },a.lib.jobs.len(),
+                if id == 308 { "Clear completed downloads?" } else { "Clear missing files?" },
+                if locale(w) == 0 { "Remove $what from the download history? Files on disk will be kept." } else { tr(w,"Remove {n} entries from history? Files on disk will be kept.").replace("{n}","$n") },"Remove")
+        }
+        310 => Win.post(w,0x8001,215,0)
+        311 | 346 => {
+            for job in mut a.lib.jobs {
+                if (id == 311 && job.state == "Paused") || (id == 346 && job.state == "Failed") {
+                    job.state = "Queued"
+                    job.detail = ""
+                }
+            }
+            if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
+            persist(mut a)
+        }
+        315 | 316 | 347 => {
+            if id == 315 { a.view.preview = !a.view.preview
+                a.lib.preview = a.view.preview }
+            else if id == 316 { a.view.tree_hidden = !a.view.tree_hidden
+                a.lib.tree_hidden = a.view.tree_hidden }
+            else { reset_desk(mut a) }
+            layout(a.view)
+            persist(mut a)
+        }
+        330 => Win.post(w,0x8001,180,0)
+        331 => scroll_to(w,0)
+        334 => {
+            if a.view.bar == 3 { label(w,103,"") }
+            a.view.bar = 0
+            layout(a.view)
+            Win.focus(Win.ctrl(w,121))
+        }
+        335 | 336 => open_torrent(mut a,id == 336)
+        339 => { label(w,130,"")
+            a.view.query = ""
+            Win.focus(Win.ctrl(w,130)) }
+        343 | 344 => {
+            if i >= a.lib.jobs.len() { return }
+            let job = a.lib.jobs[i]
+            let text = if id == 343 { job.url.clone() } else { local_path(job.folder,job.name) }
+            if !copy_text(w,text) { inform(w,"Clipboard unavailable","Close any app using the clipboard and try again.") }
+        }
+        345 => {
+            if i >= a.lib.jobs.len() { return }
+            let job = a.lib.jobs[i]
+            if job.state == "Paused" || job.state == "Queued" || job.state == "Failed" {
+                a.next_job = job.id
+                a.lib.jobs[i].state = "Queued"
+                a.lib.jobs[i].detail = ""
+                if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
+                persist(mut a)
+            }
+        }
+        348 => { a.view.category = 0
+            a.view.filter = 7 }
+        349 => clear_desk_filter(mut a.view)
+        350 | 351 | 352 => a.view.size_filter = id-349
+        _ => {}
+    }
+}
+
+priv fn invalidate_grid(w: u64) needs { Win } {
+    Win.invalidate(Win.ctrl(w,121),0,1)
+    Win.invalidate(Win.ctrl(w,330),0,0)
+    Win.invalidate(Win.ctrl(w,331),0,0)
+}
+
+priv fn scroll_to(w: u64, x: i32) needs { Win } {
+    let width = desk_width(w)
+    let edges = desk_cols(w,width)
+    let value = std.num.max(0,std.num.min(x,edges[edges.len()-1]-width))
+    if value == 0 { let _ = Win.remove_prop(w,wide("ScrollX")) }
+    else { let _ = Win.set_prop(w,wide("ScrollX"),value.to_u64()) }
+    invalidate_grid(w)
+}

@@ -1,0 +1,293 @@
+namespace blooddm
+
+// A row keeps native listbox selection, scrolling and keyboard accessibility.
+// Activate the trailing action only on a press and release on the same job.
+priv fn row_pointer(mut a: App, msg: Message) -> bool needs { Win } {
+    let list = Win.ctrl(a.view.w, 121)
+    if msg.window != list { return false }
+    if msg.code == 0x215 { a.view.pressed = 0
+        return false }
+    if msg.code != 0x201 && msg.code != 0x202 && msg.code != 0x203 && msg.code != 0x204 { return false }
+    let x = signed_coord(msg.b)
+    let y = signed_coord(msg.b >> 16)
+    let r = client(list)
+    let hit_row = Win.send(list, 0x1a9, 0, msg.b)
+    let valid = hit_row < a.view.visible.len() && x >= 0 && x < r.right && y >= 0 && y < r.bottom
+    let target = valid && !desk(a.view) && x >= columns(r.right, a.view.compact).action
+    let remove_hit = x >= r.right - scale(27)
+    if msg.code == 0x202 {
+        if a.view.pressed == 0 { return false }
+        let id = a.view.pressed
+        a.view.pressed = 0
+        Win.release_mouse()
+        if target && remove_hit == a.view.pressed_remove && a.lib.jobs[a.view.visible[hit_row]].id == id {
+            let _ = Win.send(list, 0x186, hit_row, 0)
+            Win.post(a.view.w, 0x8001, if remove_hit { 117 } else { 123 }, 0)
+        }
+        return true
+    }
+    if !valid { return false }
+    if msg.code == 0x204 {
+        let _ = Win.send(list, 0x186, hit_row, 0)
+        let contextual = desk(a.view)
+        let popup = if contextual { Win.popup() } else { Win.submenu(a.view.menu,9) }
+        if contextual { file_menu(popup,a) }
+        let command = Win.track(popup,0x102,msg.x,msg.y,a.view.w,0)
+        if contextual { Win.free_menu(popup) }
+        Win.post(a.view.w,0x8001,121,0)
+        if command != 0 { Win.post(a.view.w, 0x8001, command.to_u64(), 0) }
+        return true
+    }
+    if !target { return false }
+    if msg.code == 0x201 {
+        Win.focus(list)
+        let _ = Win.send(list, 0x186, hit_row, 0)
+        a.view.pressed = a.lib.jobs[a.view.visible[hit_row]].id
+        a.view.pressed_remove = remove_hit
+        Win.capture(list)
+    }
+    true
+}
+
+priv fn keyboard(v: View, msg: Message) -> bool needs { Win } {
+    let w = v.w
+    if v.prompt != 0 {
+        let d = save_dialog(w)
+        if msg.window == d || Win.parent(msg.window) == d { return save_key(d,msg) }
+    }
+    if notice_kind(w) != 0 {
+        if msg.code != 0x100 { return false }
+        if msg.a == 27 { Win.post(w,0x8001,382,0) }
+        else if msg.a == 13 { Win.post(w,0x8001,if Win.id(Win.focused()) == 381 { 381 } else { 382 },0) }
+        else if msg.a == 9 { Win.focus(Win.ctrl(w,if notice_kind(w) == 1 || Win.id(Win.focused()) != 381 { 381 } else { 382 })) }
+        else { return false }
+        return true
+    }
+    if msg.code == 0x104 && v.page == 0 {
+        let id: u64 = match msg.a { 84 => 168, 70 => if desk(v) { 170 } else { 0 }, 68 => 162, 86 => 163, 72 => 164, _ => 0 }
+        if id != 0 { Win.post(w, 0x8001, id, 0)
+            return true }
+    }
+    if msg.code != 0x100 { return false }
+    let key = msg.a
+    if key == 27 && cancel_frame_resize(w) { return true }
+    let ctrl = Win.key(17) < 0
+    let id = Win.id(msg.window)
+    if key == 9 {
+        let dest = Win.tab(w, Win.focused(), if Win.key(16) < 0 { 1 } else { 0 })
+        if dest != 0 { Win.focus(dest) }
+        return true
+    }
+    if v.page != 0 {
+        if v.page == 6 && key == 27 { Win.post(w, 0x8001, 232, 0)
+            return true }
+        if id == 230 {
+            if ctrl && key == 13 { Win.post(w, 0x8001, 231, 0)
+                return true }
+            if ctrl && key == 65 { let _ = Win.send(msg.window, 0xb1, 0, std.u64.MAX)
+                return true }
+            return false
+        }
+        if key == 27 && v.page != 1 { Win.post(w, 0x8001, 210, 0)
+            return true }
+        if key == 13 { let _ = Win.send(msg.window, 0xf5, 0, 0)
+            return true }
+        return false
+    }
+    if (ctrl && key == 69) || (key == 27 && v.files && (id != 130 || v.query.is_empty())) {
+        Win.post(w, 0x8001, 240, 0)
+        return true
+    }
+    if ctrl && key == 66 { Win.post(w, 0x8001, 2300, 0)
+        return true }
+    if ctrl && key == 188 { Win.post(w, 0x8001, 161, 0)
+        return true }
+    if desk(v) && key == 27 {
+        if v.bar == 2 { Win.post(w,0x8001,339,0) }
+        Win.post(w,0x8001,if v.bar != 0 { 334 } else { 349 },0)
+        return true
+    }
+    if key == 13 {
+        if id == 103 { Win.post(w, 0x8001, if desk(v) && v.bar == 3 { 335 } else { 104 }, 0) }
+        else if id == 121 { Win.post(w, 0x8001, 123, 0) }
+        else if id == 130 && desk(v) { Win.post(w,0x8001,334,0) }
+        else if id == 130 { Win.focus(Win.ctrl(w, 121)) }
+        else { let _ = Win.send(msg.window, 0xf5, 0, 0) }
+        return true
+    }
+    if ctrl && (key == 78 || key == 76) { Win.post(w, 0x8001, 101, 0)
+        return true }
+    if ctrl && key == 70 { Win.post(w, 0x8001, 138, 0)
+        return true }
+    if id == 103 || id == 130 {
+        if ctrl && key == 65 { let _ = Win.send(msg.window, 0xb1, 0, std.u64.MAX)
+            return true }
+        if key == 27 { Win.set_text(msg.window, wide(""))
+            return true }
+        return false
+    }
+    if ctrl && key == 86 { Win.post(w, 0x8001, 137, 0)
+        return true }
+    if key == 46 { Win.post(w, 0x8001, 117, 0)
+        return true }
+    false
+}
+
+// Consume only adjacent motion samples. Button-up, Escape and queued commands
+// must retain their order even when the pointer outruns a large repaint.
+priv fn latest_move(mut msg: Message) needs { Win } {
+    let next = Message {}
+    while Win.peek(mut next,0,0,0,0) != 0 && next.window == msg.window && next.code == 0x200 && next.a == msg.a {
+        if Win.peek(mut msg,next.window,0x200,0x200,1) == 0 { break }
+    }
+}
+
+priv fn resize_view(v: View) needs { Win } {
+    let w = v.w
+    let batch = Win.begin_layout(64)
+    if batch != 0 && Win.set_prop(w,wide("LayoutBatch"),batch) == 0 { let _ = Win.end_layout(batch) }
+    layout(v)
+    let moves = Win.remove_prop(w,wide("LayoutBatch"))
+    if batch != 0 && (moves == 0 || Win.end_layout(moves) == 0) { layout(v) }
+    // Paint changed regions now. Native WM_PAINT has lower priority than mouse input.
+    let _ = Win.redraw(w,client(w),0,0x185)
+}
+
+priv fn loop_ui(mut a: App, work: std.sync.Channel<Work>, results: std.sync.Channel<Report>, m: Meter)
+    needs { Native, Win, Gdi, Disk, Shell, Registry, Bridge, std.sys.Env, std.sys.Fs } {
+    let w = a.view.w
+    let msg = Message {}
+    while Win.next(mut msg, 0, 0, 0) > 0 {
+        if msg.window == w && msg.code == 0x113 && msg.a == 2 {
+            water_frame(mut a.view)
+            continue
+        } else if msg.window == w && msg.code == 0x113 && (msg.a == 7 || msg.a == 8) && !a.closing {
+            queue_command(mut a, msg.a, m)
+        } else if msg.window == w && msg.code == 0x8004 && !a.closing {
+            // A rejected browser handoff leaves the user's current work intact.
+            if !accept_ticket(mut a,msg.a) { continue }
+            dismiss_notice(a.view)
+            a.view.bar = 0
+            if desk(a.view) { layout(a.view) }
+            if a.view.page > 1 { navigate(mut a.view, 0) }
+        } else if msg.window == w && msg.code == 0x8003 {
+            a.closing = true
+            pause_all(mut a, m)
+            persist(mut a)
+            if a.active == 0 { break }
+            Win.enable(w, 0)
+        } else if msg.window == w && ((msg.code == 0x113 && msg.a == 1) ||
+            (msg.code == 0x8005 && msg.a == a.active)) {
+            tick(mut a, m, results)
+            if a.active != 0 { continue }
+            if a.closing { break }
+        } else if msg.window == w && msg.code == 0x8001 && !a.closing {
+            // A second event from a double-click must never accept the next ticket.
+            if msg.b != 0 && msg.b != a.view.prompt { continue }
+            act(mut a, msg.a, m)
+        } else if msg.window == w && msg.code == 0x8002 {
+            if msg.a == 1 && Win.prop(w,wide("FrameDrag")) == 0 {
+                Win.set_number(w,-20,Win.number(w,-20) & ~0x02000000)
+            }
+            if Win.remove_prop(w,wide("ScaleChanged")) != 0 {
+                rescale_view(mut a.view)
+                let _ = Win.redraw(w,client(w),0,0x85)
+            }
+            layout(a.view)
+        } else {
+            if msg.code == 0x200 && (a.view.dragging != 0 || (msg.window == w && Win.prop(w,wide("FrameDrag")) != 0)) {
+                latest_move(mut msg)
+            }
+            if !desk_pointer(mut a,msg) && !row_pointer(mut a, msg) && !keyboard(a.view, msg) {
+                Win.translate(msg)
+                Win.dispatch(msg)
+            }
+            if msg.window == w && Win.remove_prop(w,wide("FrameChanged")) != 0 { resize_view(a.view) }
+            continue
+        }
+        schedule(mut a, m, work)
+        refresh(mut a, m)
+    }
+}
+
+priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, Disk, Native, Http, Events, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    if Win.per_monitor(-4) == 0 { let _ = Win.aware() }
+    let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
+    let class_name = if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
+    let mutex = Bridge.mutex(0, 0, wide("Local\\$class_name"))
+    let already_running = Bridge.error() == 183
+    if mutex == 0 { return 2 }
+    defer Disk.close(mutex)
+    let previous = app_window(class_name)
+    if previous != 0 {
+        if !compact { Win.post(previous, 0x8001, 132, 0) }
+        Win.show(previous, 9)
+        Win.activate(previous)
+        return 0
+    }
+    if already_running { return 0 }
+    let token = Word {}
+    let status = Gdi.start_plus(mut token, GraphicsStartup {}, 0)
+    defer stop_drawing(status, token.value)
+    let buffered = Win.init_paint() >= 0
+    defer { if buffered { let _ = Win.uninit_paint() } }
+    let instance = Win.module(0)
+    let buffer: Vec<u16> = []
+    let name = address(mut buffer, class_name)
+    defer keep(buffer)
+    let cls = WindowClass { style: 0, callback: Win.callback().raw(), instance, icon: Win.icon(instance, 1),
+        cursor: Win.cursor(0, 32512), background: Gdi.stock(4), name }
+    if Win.register(cls) == 0 { return 2 }
+    if !register_save_dialog(instance) { return 2 }
+    let root = profile_path(profile)
+    let path = local_path(root, "queue.json")
+    let folder = if !profile.is_empty() { local_path(profile, "Downloads") } else if exists(path) { "" } else { downloads() }
+    let _ = std.sys.Fs.make_dir_all(root) ?? ()
+    let lib = load_library(path, folder)
+    apply_installed_layout(mut lib, installed_file("layout.txt"))
+    apply_installed_theme(mut lib, installed_file("theme.txt"))
+    if lib.folder.is_empty() { lib.folder = downloads() }
+    if !folder.is_empty() && !exists(folder) { let _ = std.sys.Fs.make_dir_all(folder) ?? () }
+    let area = work_area(Win.monitor(0,1))
+    Win.set_dpi(fit_dpi(Win.dpi(),area))
+    let start = default_frame(area,compact,lib.classic)
+    let w = Win.create(0, wide(class_name), wide("Blood Download Manager"), 0x820f0000,
+        start.left,start.top,start.right-start.left,start.bottom-start.top,0,0,instance,0)
+    if w == 0 { return 3 }
+    Win.set_dpi(fit_dpi(Win.window_dpi(w),area))
+    set_language(w,initial_language(root))
+    let view = create_view(w, compact, lib)
+    let a = App { lib, root, file: path, view }
+    let m = new_meter()
+    layout(a.view)
+    refresh(mut a, m)
+    let _ = Win.dwm(w, 33, Count { value: if desk(a.view) { 1 } else { 2 } }, 4)
+    let _ = Win.dwm(w, 3, Count { value: 1 }, 4)
+    let _ = Win.dwm(w, 34, Count { value: 0xfffffffe }, 4)
+    Win.place(w, 0, 0, 0, 0, 0, if compact { 0x53 } else { 0x43 })
+    if a.lib.pinned { pin_window(w, true) }
+    if a.view.prompt != 0 { raise_save(w) }
+    else if desk(a.view) { Win.focus(w) }
+    else { Win.focus(Win.ctrl(w, if !a.lib.chosen { 203 } else { 103 })) }
+    Win.update(w)
+    let work = std.sync.Channel.new<Work>(1)
+    let results = std.sync.Channel.new<Report>(1)
+    scope {
+        let service = fork { worker(w, work, results, m) }
+        loop_ui(mut a, work, results, m)
+        m.stop.store(true, .Release)
+        std.sync.Channel.close(work)
+        std.tasks.Task.join_ok(move service)
+    }
+    std.sync.Channel.release(move work)
+    std.sync.Channel.release(move results)
+    Win.free_menu(a.view.menu)
+    for site in a.view.sites { Win.free_icon(site.icon) }
+    let dialog = save_dialog(w)
+    if dialog != 0 { free_art(dialog)
+        Win.destroy(dialog) }
+    free_art(w)
+    Win.destroy(w)
+    for font in a.view.fonts { Gdi.delete(font) }
+    0
+}

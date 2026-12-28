@@ -1,0 +1,258 @@
+namespace blooddm
+
+// Pages share the native window. The neutral welcome screen is the only
+// page reachable before an explicit choice, even on a browser handoff.
+priv fn appearance(w: u64, lib: Library) needs { Win } {
+    let neutral = !lib.chosen || lib.neutral
+    flag(w, "Neutral", neutral)
+    window_mark(w)
+    flag(w, "Light", !lib.dark)
+    flag(w, "Dense", lib.dense)
+    flag(w, "Icons", lib.icons)
+    flag(w, "Courier", lib.chosen && lib.courier)
+    let _ = Win.theme(Win.ctrl(w, 121), wide(if lib.dark && Win.number(w, -21) == 0 { "DarkMode_Explorer" } else { "Explorer" }), 0)
+    label(w, 160, if neutral { "Downloads" } else { "Blood" })
+}
+
+priv fn pin_window(w: u64, pinned: bool) needs { Win } {
+    Win.place(w, if pinned { std.u64.MAX } else { std.u64.MAX - 1 }, 0, 0, 0, 0, 0x13)
+}
+
+priv fn create_welcome(v: View) needs { Win } {
+    add_art(v, 205)
+    add_text(v, 200, "Prefer to avoid blood imagery?", 3, 0)
+    add_text(v, 201, "Neutral mode pairs a cat with a water dispenser.", 0, 0)
+    add_text(v, 202, "You can change this in Settings at any time.", 0, 0)
+    add_button(v, 203, "Keep it neutral")
+    add_button(v, 204, "Show blood visuals")
+}
+
+// The download window can start without constructing the preferences,
+// batch editor and their supporting Windows controls.
+priv fn create_settings(v: View) needs { Win } {
+    add_button(v, 210, "Back to downloads")
+    add_button(v, 211, "Appearance")
+    add_button(v, 212, "Transfers")
+    add_button(v, 215, "Queue")
+    add_button(v, 213, "Tools")
+    create_queue_tools(v)
+    add_text(v, 214, "Appearance", 3, 0)
+    add_button(v, 216, "Dark")
+    add_button(v, 217, "Light")
+    for id in 220..225 { add_button(v, id.to_i32(), "") }
+}
+
+priv fn layout_settings(v: View) needs { Win } {
+    let w = v.w
+    let r = client(w)
+    let first = v.page == 1
+    let prefs = v.page >= 2
+    if prefs && Win.ctrl(w, 210) == 0 { create_settings(v) }
+    if v.page == 0 && Win.ctrl(w, 200) == 0 && Win.ctrl(w, 210) == 0 { return }
+    for id in 200..205 { show(w, id.to_i32(), first) }
+    let picture = first && r.bottom >= scale(410) && Win.number(w, -21) == 0
+    show(w, 205, picture)
+    for id in 210..216 { show(w, id.to_i32(), prefs) }
+    for id in 216..218 { show(w, id.to_i32(), v.page == 2) }
+    for id in 220..225 { show(w, id.to_i32(), prefs && v.page != 6) }
+    let x = side_width(w)
+    let width = r.right - x - margin(w)
+    let small = r.bottom < scale(475)
+    let top = scale(if small { 88 } else { 116 })
+    layout_queue_tools(v, x, top, width)
+    if first {
+        let y = (r.bottom-scale(170))/2 + (if picture { scale(55) } else { 0 })
+        place(w, 205, (r.right-scale(160))/2, y-scale(119), scale(160), scale(112))
+        let half = r.right/2
+        let _ = Win.send(Win.ctrl(w, 200), 48, v.fonts[if r.right < scale(630) { 5u64 } else { 3u64 }], 1)
+        place(w, 200, 0, y, r.right, scale(48))
+        place(w, 201, 0, y+scale(54), r.right, scale(24))
+        place(w, 202, 0, y+scale(80), r.right, scale(24))
+        place(w, 203, half-scale(183), y+scale(128), scale(177), scale(44))
+        place(w, 204, half+scale(6), y+scale(128), scale(177), scale(44))
+    }
+    if !prefs { return }
+    let row = std.num.min(scale(74), (r.bottom-top-scale(10))/5)
+    let nav = [210u64,211,212,215,213]
+    for i in 0..nav.len() {
+        place(w, nav[i].to_i32(), scale(6), scale(66+i.to_i32()*38), x-scale(10), scale(36))
+    }
+    let _ = Win.send(Win.ctrl(w, 214), 48, v.fonts[if width < scale(520) || small { 5u64 } else { 3u64 }], 1)
+    place(w, 214, x, top-scale(49), width-scale(if v.page == 2 { 155 } else { 0 }), scale(40))
+    place(w, 216, x+width-scale(150), top-scale(44), scale(72), scale(31))
+    place(w, 217, x+width-scale(72), top-scale(44), scale(72), scale(31))
+    for i in 0..5 {
+        place(w, 220+i.to_i32(), x, top+row*i.to_i32(), width, row)
+    }
+}
+
+priv fn navigate(mut v: View, page: u64) needs { Win } {
+    v.page = page
+    if page != 0 { courier_state(mut v, 0, 0, false) }
+    layout(v)
+    let focus = if page == 0 { if v.files { 130 } else if v.prompt == 0 { if desk(v) { 121 } else { 103 } } else { 194 } } else if page == 6 { 230 } else if page == 5 { 215 } else { 209+page.to_i32() }
+    Win.focus(Win.ctrl(v.w, focus))
+}
+
+priv fn option(w: u64, id: i32, title: str, hint: str, value: str) needs { Win } {
+    let target = Win.ctrl(w, id)
+    let previous = caption(target)
+    let name = tr(w,title)
+    if (value == "On" || value == "Off") && previous.starts_with("$name\t") && !previous.ends_with("\t$value") {
+        animate_control(target, 4)
+    }
+    let info = if title == "Default folder" { hint.clone() } else { tr(w,hint) }
+    let choice = if value == "On" || value == "Off" { value.clone() } else { tr(w,value) }
+    label(w, id, "$name\t$info\t$choice")
+}
+
+priv fn liquid_enabled(w: u64, lib: Library) -> bool needs { Win } {
+    lib.waves && (lib.motion_chosen || Win.prop(w, wide("Still")) == 0)
+}
+
+priv fn toggle_liquid(w: u64, mut lib: Library) needs { Win } {
+    lib.waves = !liquid_enabled(w, lib)
+    lib.motion_chosen = true
+}
+
+priv fn switch_text(on: bool) -> str {
+    if on { "On" } else { "Off" }
+}
+
+priv fn rate_label(kb: u64) -> str {
+    if kb == 0 { "No limits" } else if kb < 1000 { "$kb KB/s" } else { "${kb/1000} MB/s" }
+}
+
+priv fn settings_content(a: App) needs { Win } {
+    let w = a.view.w
+    let page = a.view.page
+    if page < 2 { return }
+    for i in 2..5 { set_value(Win.ctrl(w, 209+i.to_i32()), if page == i { 1 } else { 0 }) }
+    set_value(Win.ctrl(w, 215), if page >= 5 { 1 } else { 0 })
+    let heading = match page { 2 => "Appearance", 3 => "Transfers", 4 => "Tools", 5 => "Queue", _ => "Add links" }
+    label(w, 214, heading)
+    if page == 6 { return }
+    if page == 2 {
+        set_value(Win.ctrl(w, 216), if a.lib.dark { 1 } else { 0 })
+        set_value(Win.ctrl(w, 217), if !a.lib.dark { 1 } else { 0 })
+        option(w, 220, "Neutral mode", "Replace blood visuals with a cat and blue water.", switch_text(a.lib.neutral))
+        option(w, 221, "Show mascot", if a.lib.neutral { "Show the cat and water dispenser." } else { "Show the drop beside the download list." }, switch_text(a.lib.courier))
+        option(w, 222, "Liquid motion", "Animate waves and fill during downloads.", switch_text(liquid_enabled(w, a.lib)))
+        option(w, 223, "File icons", "Show file types and available site icons.", switch_text(a.lib.icons))
+        option(w, 224, "Dense rows", "Fit more downloads in the window.", switch_text(a.lib.dense))
+    } else if page == 3 {
+        option(w, 220, "Default folder", a.lib.folder, "Change")
+        option(w, 221, "Connections per file", "Maximum for new transfers on supported servers.", "${a.lib.limit}")
+        option(w, 222, "Speed limit", "Choose No limits to use all available bandwidth.", rate_label(a.lib.speed_kb))
+        option(w, 223, "Completion sound", "Play a Windows sound when a file finishes.", switch_text(a.lib.sound))
+        option(w, 224, "Always on top", "Keep this window above other apps.", switch_text(a.lib.pinned))
+    } else if page == 5 { queue_settings(a) }
+    else {
+        option(w, 220, "Chrome / Firefox", "Send downloads from a browser extension.", "Set up")
+        option(w, 221, "Download queue", "Pause transfers or resume paused files.", if a.active != 0 { "Pause all" } else { "Resume all" })
+        option(w, 222, "Clear finished", "Remove finished entries and keep the files.", "Clear")
+        option(w, 223, "All commands", "Tasks, downloads, view and help.", "Open")
+        option(w, 224, "About", "Version, license and keyboard shortcuts.", "Open")
+    }
+}
+
+priv fn choose_limit(w: u64, current: u64, rates: bool) -> u64 needs { Win } {
+    let menu = Win.popup()
+    defer Win.free_menu(menu)
+    let choices: Vec<u64> = if rates { [0u64,250,500,1000,2000,5000,10000,25000,50000] } else { [1u64,4,8,16,32] }
+    for n in choices {
+        Win.append(menu, if current == n { 8 } else { 0 }, n+1, wide(if rates { tr(w,rate_label(n)) } else { "$n" }))
+    }
+    let r = Rect {}
+    Win.bounds(Win.ctrl(w, if rates { 222 } else { 221 }), mut r)
+    let choice = Win.track(menu, 0x10a, r.right, r.top, w, 0)
+    if choice == 0 { current } else { choice.to_u64()-1 }
+}
+
+priv fn choose_browser(w: u64) -> u64 needs { Win } {
+    let menu = Win.popup()
+    defer Win.free_menu(menu)
+    Win.append(menu,0,119,menu_text(w,"Connect &Chrome…"))
+    Win.append(menu,0,139,menu_text(w,"Connect &Firefox…"))
+    let r = Rect {}
+    Win.bounds(Win.ctrl(w,220),mut r)
+    Win.track(menu,0x10a,r.right,r.bottom,w,0).to_u64()
+}
+
+// An installed copy has both templates and a shortcut icon. Don't edit a
+// portable directory or replace an icon customized outside the app.
+priv fn shortcut_mark(neutral: bool) needs { Bridge, Disk, Shell, std.sys.Fs } {
+    let dir = program_directory()
+    if dir.is_empty() { return }
+    let path = local_path(dir,"BloodDM.ico")
+    let current = std.sys.Fs.read_regular_bounded_nofollow(path,262144) ?? std.bytes.Bytes.new()
+    if current.is_empty() { return }
+    let old_name = if neutral { "red.ico" } else { "cat.ico" }
+    let old = std.sys.Fs.read_regular_bounded_nofollow(local_path(dir,old_name),262144) ?? std.bytes.Bytes.new()
+    if current.len() != old.len() { return }
+    let a = current.view_of()
+    let b = old.view_of()
+    for i in 0..a.len() { if a[i] != b[i] { return } }
+    let next_name = if neutral { "cat.ico" } else { "red.ico" }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(local_path(dir,next_name),262144) ?? std.bytes.Bytes.new()
+    if data.is_empty() { return }
+    let temp = "$path.${job_id()}.tmp"
+    let handle = Disk.open(wide(temp),0x40000000,0,0,1,0x80,0)
+    if handle == std.u64.MAX { return }
+    let ok = write_at(handle,data.view_of(),0)
+    Disk.close(handle)
+    if !ok || Disk.replace_file(wide(temp),wide(path),1) == 0 {
+        Disk.delete(wide(temp))
+        return
+    }
+    Shell.changed(0x2000,5,wide(path),0)
+}
+
+priv fn change_setting(mut a: App, id: u64, m: Meter) needs { Win, Bridge, Disk, Shell, std.sys.Fs } {
+    let w = a.view.w
+    let page = a.view.page
+    if page == 1 {
+        if id != 203 && id != 204 { return }
+        a.lib.chosen = true
+        a.lib.neutral = id == 203
+    } else if id == 215 { navigate(mut a.view, 5)
+        return
+    } else if id == 210 || id == 161 || (id >= 211 && id <= 213) {
+        navigate(mut a.view, if id == 210 { 0 } else if id == 161 { 2 } else { id-209 })
+        return
+    } else if page == 2 {
+        match id {
+            216 | 217 => a.lib.dark = id == 216
+            220 => a.lib.neutral = !a.lib.neutral
+            221 => a.lib.courier = !a.lib.courier
+            222 => toggle_liquid(w, mut a.lib)
+            223 => a.lib.icons = !a.lib.icons
+            224 => a.lib.dense = !a.lib.dense
+            _ => return
+        }
+    } else if page == 3 {
+        match id {
+            220 => { Win.post(w, 0x8001, 106, 0)
+                return }
+            221 => a.lib.limit = choose_limit(w, a.lib.limit, false)
+            222 => { a.lib.speed_kb = choose_limit(w, a.lib.speed_kb, true)
+                m.limit_bps.store(a.lib.speed_kb * 1000, .Release) }
+            223 => a.lib.sound = !a.lib.sound
+            224 => { a.lib.pinned = !a.lib.pinned
+                pin_window(w, a.lib.pinned) }
+            _ => return
+        }
+    } else if page == 4 && id >= 220 && id <= 224 {
+        let commands = [0u64, 113, 114, 169, 109]
+        let action = if id == 220 { choose_browser(w) } else { commands[id-220] }
+        if action == 0 { return }
+        navigate(mut a.view, 0)
+        Win.post(w, 0x8001, action, 0)
+        return
+    } else { return }
+    persist(mut a)
+    if !a.save_failed && (page == 1 || (page == 2 && id == 220)) { shortcut_mark(a.lib.neutral) }
+    appearance(w, a.lib)
+    if page == 1 { navigate(mut a.view, 0) }
+    let _ = Win.redraw(w, client(w), 0, 0x85)
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:">
+<title>브라우저를 Blood에 연결하기 · Blood Download Manager</title>
+<style>
+:root{font:17px/1.55 "Segoe UI",system-ui,sans-serif;--ink:#14243a;--dim:#455970;--line:#d7dfeb;--blue:#1659ab;--paper:#fff;--tint:#f1f5fb}
+@media(prefers-color-scheme:dark){:root{--ink:#ebf1fa;--dim:#adbed4;--line:#33445c;--blue:#8dc2ff;--paper:#111821;--tint:#1b2737}}
+*{box-sizing:border-box}
+body{color:var(--ink);background:var(--paper);margin:auto;padding:0 clamp(18px,5vw,54px) 56px;max-width:1050px}
+header,nav,aside,.pair{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+header{font-weight:650;padding:1.1rem 0;border-bottom:1px solid var(--line);justify-content:space-between}
+nav{font-size:.94rem;gap:1.25rem}a{color:var(--blue);text-underline-offset:4px}
+h1,h2,h3{font-weight:650;letter-spacing:-.025em;line-height:1.18}h1{font-size:clamp(2.05rem,5vw,2.85rem);margin:1em 0 .25em}
+h2{font-size:1.65rem;margin:0 0 .7em}h2 span{font-variant-numeric:tabular-nums;color:var(--blue);padding-inline-end:.5em}h3{font-size:1.24rem;margin:0 0 .65em}
+section{padding:2.15rem 0;border-bottom:1px solid var(--line)}
+p{margin:.6em 0;max-width:78ch}li{padding-inline-start:.3em;margin:.4em 0}ol{padding-inline-start:1.4rem}
+code{font: .91em/1.65 Consolas,monospace;padding:.12em .28em;border-radius:4px;background:var(--tint);overflow-wrap:anywhere;user-select:all}
+figure{margin:1.2rem 0 0;min-width:0}img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
+figcaption,.dim,footer{color:var(--dim);font-size:.92rem;margin:.6rem 0}
+.pair{gap:1.6rem;align-items:flex-start}.pair>*{margin:0;flex:1 1 280px}.pair .small{flex:0 1 356px}
+.pair.setup{margin-top:1.4rem}.setup figure:first-child{flex:1 1 180px}.setup figure:not(:first-child){flex:1.55 1 285px}
+aside{padding:.85rem 1rem;background:var(--tint);border-inline-start:3px solid var(--blue);display:block;margin:1rem 0 0}
+footer{padding-top:1.2rem}summary{font-weight:650;cursor:pointer}details{margin:1em 0}
+body{overflow-wrap:anywhere}code{unicode-bidi:isolate;direction:ltr}
+.languages{margin:.8rem 0 0;color:var(--dim);font-size:.92rem}.languages div{display:flex;flex-wrap:wrap;gap:.35rem 1.3rem;padding:.55rem 0}
+[dir=rtl] h1,[dir=rtl] h2{letter-spacing:normal;line-height:1.5}
+@media print{nav,.languages{display:none}section,figure{break-inside:avoid}body{font-size:11pt}img{max-height:300px;object-fit:contain}}
+</style>
+</head>
+<body>
+<header><bdi>Blood Download Manager</bdi><nav aria-label="브라우저를 Blood에 연결하기"><a href="#setup">설치</a><a href="#chrome">Chrome</a><a href="#firefox">Firefox</a><a href="#check">다운로드 확인</a></nav></header>
+<details class="languages"><summary>언어 · 한국어</summary><div><a dir="auto" lang="en" hreflang="en" href="browser-install.html">English</a><a dir="auto" lang="es" hreflang="es" href="browser-install-es.html">Español</a><a dir="auto" lang="fr" hreflang="fr" href="browser-install-fr.html">Français</a><a dir="auto" lang="de" hreflang="de" href="browser-install-de.html">Deutsch</a><a dir="auto" lang="pt-BR" hreflang="pt-BR" href="browser-install-pt-BR.html">Português (Brasil)</a><a dir="auto" lang="ja" hreflang="ja" href="browser-install-ja.html">日本語</a><bdi lang="ko" aria-current="page">한국어</bdi><a dir="auto" lang="zh-CN" hreflang="zh-CN" href="browser-install-zh-CN.html">简体中文</a><a dir="auto" lang="ru" hreflang="ru" href="browser-install-ru.html">Русский</a><a dir="auto" lang="tr" hreflang="tr" href="browser-install-tr.html">Türkçe</a><a dir="auto" lang="id" hreflang="id" href="browser-install-id.html">Bahasa Indonesia</a><a dir="auto" lang="ar" hreflang="ar" href="browser-install-ar.html">العربية</a></div></details>
+<main>
+<h1>브라우저를 Blood에 연결하기</h1>
+<p class="dim"><bdi>Windows 64-bit</bdi> · 선택한 브라우저를 Blood에 연결합니다. 확장 프로그램은 직접 추가해야 합니다. 자세한 단계는 안내서를 참조하세요.</p>
+<section id="setup">
+<h2><span>1</span> 브라우저 연동</h2>
+<p>설치 프로그램에서 언어를 선택한 다음 Chrome, Firefox 또는 둘 다 선택하고 설치를 누르세요. Blood만 사용하려면 모두 선택하지 않은 상태로 두세요.</p><p>포터블 버전이 이미 연결되어 있다면 예를 눌러 설치한 버전으로 전환하거나 아니요를 눌러 현재 연결을 유지하세요.</p>
+<div class="pair setup">
+<figure><img src="setup-language.png" alt="Blood · 언어"><figcaption>보기 → 언어</figcaption></figure>
+<figure><img src="setup-layout.png" alt="레이아웃 선택 · 클래식 / 모던"><figcaption>중립 · 고양이, 혈액 묘사 없음 / 블러드 · 핏방울 마스코트 · 나중에 보기 메뉴에서 변경할 수 있습니다.</figcaption></figure>
+<figure><img src="setup-browsers.png" alt="브라우저 연동 · Chrome, Firefox"><figcaption>브라우저를 하나 또는 둘 다 선택하거나 선택하지 않아도 됩니다.</figcaption></figure>
+</div>
+<aside>포터블 ZIP을 계속 사용할 폴더에 압축 해제하세요. Blood의 <strong><bdi>도움말</bdi></strong> 메뉴에서 브라우저를 선택하여 확장 프로그램 폴더를 확인하세요.<br><strong>도움말 → Chrome 연결</strong><br><strong>도움말 → Firefox 연결</strong></aside>
+</section>
+<section id="chrome">
+<h2><span>2</span> Chrome</h2>
+<p><kbd dir="ltr">Ctrl + L</kbd> → <code>chrome://extensions</code> → <kbd>Enter</kbd></p>
+<p>개발자 모드를 켜고 압축해제된 확장 프로그램을 로드합니다 버튼을 누른 뒤 <strong><bdi>chrome</bdi></strong> 폴더 전체를 선택하세요.</p><p><code>%LOCALAPPDATA%\Programs\Blood Download Manager\chrome</code></p>
+<figure><img src="chrome-install.png" alt="개발자 모드를 켜고 압축해제된 확장 프로그램을 로드합니다 버튼을 누른 뒤 chrome 폴더 전체를 선택하세요."></figure>
+</section>
+<section id="firefox">
+<h2><span>2</span> Firefox</h2>
+<p><kbd dir="ltr">Ctrl + L</kbd> → <code>about:debugging#/runtime/this-firefox</code> → <kbd>Enter</kbd></p>
+<p>임시 부가 기능 로드를 선택하고 Firefox 폴더에서 <strong><bdi>manifest.json</bdi></strong> 파일을 여세요.</p><p><code>%LOCALAPPDATA%\Programs\Blood Download Manager\firefox\manifest.json</code></p>
+<aside>서명되지 않은 베타 버전이므로 Firefox를 다시 시작한 후 이 단계를 반복하세요. <a href="https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/">Mozilla</a></aside>
+<figure><img src="firefox-install.png" alt="임시 부가 기능 로드를 선택하고 Firefox 폴더에서 manifest.json 파일을 여세요."></figure>
+</section>
+<section id="check">
+<h2><span>3</span> 다운로드 확인</h2>
+<div class="pair">
+<div><p>확장 프로그램 메뉴에서 Blood를 여세요. <strong><bdi>데스크톱 앱 연결됨</bdi></strong> 상태를 확인하고 <strong><bdi>다운로드를 Blood로 보내기</bdi></strong> 옵션을 켜세요.</p><p><strong>동영상 다운로드 가져오기</strong> · 동영상 감지는 기본적으로 꺼져 있습니다. 동영상 파일의 직접 링크만 지원하며 스트리밍 재생 목록과 암호화된 미디어는 제외됩니다. 동영상 파일을 포함하고 직접 연결된 동영상의 우클릭 메뉴에 ‘Blood로 동영상 다운로드’를 추가합니다.</p>
+<p><strong>다운로드 예외</strong> · 자동 다운로드에서 제외할 사이트(하위 도메인 포함)나 파일 형식을 쉼표로 구분해 입력하세요.</p></div>
+<figure class="small"><img src="firefox-popup.png" alt="데스크톱 앱 연결됨 · 동영상 다운로드 가져오기"></figure>
+</div>
+</section>
+<section>
+<h2><span>4</span> 다운로드</h2>
+<p>파일 링크를 클릭하세요. 처음 실행할 때는 화면 스타일을 선택하세요. 저장할 폴더를 고르고 <strong><bdi>다운로드 시작</bdi></strong> 버튼을 누르세요.</p><p><strong><bdi>Blood 종료 시까지 이 폴더 사용</bdi></strong> 항목을 선택하면 이후 다운로드가 자동으로 시작됩니다. 선택하지 않으면 매번 폴더를 묻습니다. 앱을 종료하면 이 선택이 초기화됩니다.</p>
+<figure><img src="browser-folder.png" alt="어디에 저장할까요? · Blood 종료 시까지 이 폴더 사용"></figure>
+</section>
+<section>
+<h2>도움말</h2>
+<p>연결되지 않으면 설치 프로그램에서 브라우저를 다시 선택하거나 포터블 버전을 다시 연결하세요. 예외 설정을 확인하고 공개 파일의 직접 링크로 테스트하세요. Blood에서 저장할 폴더를 선택하세요. 비공개 다운로드와 로그인이 필요한 파일은 브라우저에서 처리합니다.</p>
+<p>확장 프로그램을 제거하고 설치 프로그램에서 브라우저 선택을 해제하세요. 포터블 버전을 이동하기 전에 해당 명령을 실행하세요.</p>
+<p><code>BloodDM.exe --disconnect-chrome</code><br><code>BloodDM.exe --disconnect-firefox</code></p>
+</section>
+</main>
+<footer>Blood Download Manager · 한국어</footer>
+</body>
+</html>

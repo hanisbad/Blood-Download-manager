@@ -1,0 +1,119 @@
+"""Check Chrome's wire format and the actual app queue with a private test profile."""
+import json
+from pathlib import Path
+import os
+from struct import pack, unpack
+import subprocess
+import sys
+import tempfile
+
+from transfers import BODY, Origin
+from windows import ROOT, u, wait, window, text, ctrl, click, choose, capture, set_text, launch, close
+
+EXTENSION = "chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/"
+
+
+def reply(exe, home, payload):
+    data = json.dumps(payload).encode()
+    proc = subprocess.run([exe, EXTENSION, "--parent-window=0"],
+                          env=dict(os.environ, BLOOD_DM_HOME=str(home)),
+                          input=pack("<I", len(data)) + data, capture_output=True, timeout=20)
+    assert proc.returncode == 0 and len(proc.stdout) >= 4, (proc.returncode, proc.stdout, proc.stderr)
+    assert unpack("<I", proc.stdout[:4])[0] == len(proc.stdout) - 4
+    return json.loads(proc.stdout[4:])
+
+
+def send(exe, home, payload):
+    return reply(exe, home, payload)["accepted"]
+
+
+def rejected_queue(exe):
+    # Make an atomic replacement impossible, while leaving incoming tickets
+    # writable. A declined browser download must stay in the browser.
+    with Origin() as server, tempfile.TemporaryDirectory(prefix="blood-save-error-") as tmp:
+        home = Path(tmp)
+        queue = home / "queue.json"
+        proc = launch(exe,home)
+        try:
+            click(161)
+            wait(lambda: u.IsWindowVisible(ctrl(220)))
+            stored = queue.read_bytes()
+            queue.unlink()
+            queue.mkdir()
+            try:
+                msg = dict(op="download", url=server.url + "/tiny/report.pdf", name="report.pdf", size=1027)
+                assert not send(exe,home,msg)
+                assert u.IsWindowVisible(ctrl(220)), "Declined handoff interrupted Settings"
+                assert not u.IsWindowVisible(ctrl(194))
+                assert not list((home / "Downloads").glob("report*"))
+                assert not list(home.glob("incoming-*"))
+            finally:
+                queue.rmdir()
+                queue.write_bytes(stored)
+            assert send(exe,home,msg)
+            wait(lambda: u.IsWindowVisible(ctrl(194)))
+            choose(home)
+            wait(lambda: (home/"report.pdf").is_file())
+            assert (home/"report.pdf").read_bytes() == BODY[:1027]
+            assert len(json.loads(queue.read_text(encoding="utf-8"))["jobs"]) == 1
+            print("Rejected unwritable queue stayed in Settings, recovered once writes resumed")
+        finally:
+            close(proc)
+
+
+def main(exe):
+    assert not window()
+    rejected_queue(exe)
+    with Origin() as server, tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        fresh = reply(exe, home, {"op": "ping"})
+        assert fresh["accepted"] and fresh["neutral"]
+        assert not send(exe, home, {"op": "download", "url": "file:///etc"})
+        assert not send(exe, home, {"op": "download", "url": server.url + "/missing"})
+        assert not send(exe, home, {"op": "download", "url": server.url + "/tiny", "size": 12})
+        assert not window()
+        print("Ping and rejection paths passed")
+        try:
+            msg = {"op": "download", "url": server.url + "/range/photos.zip", "name": "photos.zip", "size": len(BODY)}
+            assert send(exe, home, msg), (list(home.glob("*")), window(), text(125))
+            original = window()
+            wait(lambda: u.IsWindowVisible(ctrl(203)))
+            assert not u.IsWindowVisible(ctrl(127)) and not u.IsWindowVisible(ctrl(194))
+            click(203 if len(sys.argv) > 2 else 204)
+            wait(lambda: u.IsWindowVisible(ctrl(132)))
+            assert original and u.IsWindowVisible(ctrl(132))
+            wait(lambda: u.IsWindowVisible(ctrl(194)))
+            assert all(header == "bytes=0-0" for _, header, _ in server.requests if header)
+            if len(sys.argv) > 2:
+                # Keep the screenshot neutral and avoid embedding a developer's profile.
+                original_folder = text(190)
+                set_text(190, str(Path(r"C:\Users\Public\Downloads") / Path(original_folder).name))
+                capture(str(Path(sys.argv[2]) / "browser-folder.png"), u.GetParent(ctrl(194)))
+                set_text(190, original_folder)
+            choose(remember=True)
+            wait(lambda: not u.IsWindowVisible(ctrl(194)))
+            # An existing full window should stay full after a browser handoff.
+            click(132)
+            wait(lambda: not u.IsWindowVisible(ctrl(132)))
+            assert send(exe, home, msg)
+            wait(lambda: not u.IsWindowVisible(ctrl(132)) and window() == original)
+            wait(lambda: (home / "Downloads" / "photos (1).zip").is_file(), 14)
+            assert not u.IsWindowVisible(ctrl(132))
+            click(165)
+            wait(lambda: u.IsIconic(original))
+            assert send(exe, home, msg)
+            wait(lambda: not u.IsIconic(original))
+            assert window() == original
+            wait(lambda: (home / "Downloads" / "photos (2).zip").is_file(), 14)
+            for name in ("photos.zip", "photos (1).zip", "photos (2).zip"):
+                assert (home / "Downloads" / name).read_bytes() == BODY
+            assert not list(home.glob("incoming-*"))
+            print("Automatic start, live handoff, duplicate naming and exact bytes passed")
+        finally:
+            if window():
+                u.PostMessageW(window(), 16, 0, 0)
+                wait(lambda: not window())
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "dist" / "BloodDM.exe")

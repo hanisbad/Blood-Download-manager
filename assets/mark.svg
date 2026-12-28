@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Downloads, the tabby cat</title>
+  <defs>
+    <linearGradient id="fur" x2=".25" y2="1">
+      <stop stop-color="#fff0b5"/><stop offset=".58" stop-color="#ffbf54"/><stop offset="1" stop-color="#ee8925"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".25" y2="1">
+      <stop stop-color="#1cbde6"/><stop offset="1" stop-color="#046193"/>
+    </linearGradient>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path fill="url(#fur)" stroke="#89491c" stroke-width="2" d="M5 26Q2 16 5 6Q6 2 10 4Q19 7 23 13Q29 11 36 13Q42 6 51 4Q55 3 55 7L54 25Q59 34 55 42Q50 55 29 55Q10 55 4 44Q-1 36 5 26Z"/>
+    <path fill="#d6783b" d="M9 20L9 9Q14 11 18 16Z M41 16Q47 11 51 10L50 21Z"/>
+    <path fill="#b76722" d="M20 14L24 13L24 22Q21 21 20 14M27 13H33Q33 20 30 23Q27 20 27 13M36 13L40 14Q39 21 36 22Z"/>
+    <path fill="#ffedbd" d="M6 42Q10 34 21 37Q29 31 37 37L45 39V50Q23 59 6 42"/>
+    <g fill="#3d271e">
+      <ellipse cx="18" cy="30" rx="3.7" ry="4.6"/><ellipse cx="40" cy="30" rx="3.7" ry="4.6"/>
+      <path d="M26 36Q29 35 32 36Q32 38 29 40Q26 38 26 36Z"/>
+    </g>
+    <path fill="none" stroke="#613621" stroke-width="2.3" d="M24 42Q27 45 29 40Q31 45 34 42M3 36L12 38M4 43L12 42"/>
+    <circle cx="49" cy="48.5" r="14" fill="url(#water)" stroke="#fff" stroke-width="2"/>
+    <path d="M49 41.5V55M43 49L49 55L55 49" fill="none" stroke="#fff" stroke-width="3.8"/>
+  </g>
+</svg>

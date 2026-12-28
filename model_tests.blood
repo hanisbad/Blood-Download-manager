@@ -1,0 +1,221 @@
+namespace blooddm
+
+test "installer sets layout once and respects a later View change" {
+    let lib = Library { folder: "" }
+    for bad in ["", "modern", "modern|", "unknown|1", "modern|2|3"] {
+        apply_installed_layout(mut lib, bad)
+        assert lib.classic && lib.layout_stamp.is_empty()
+    }
+    apply_installed_layout(mut lib, "modern|100")
+    assert !lib.classic && !lib.chosen && !lib.neutral
+    lib.classic = true
+    apply_installed_layout(mut lib, "modern|100")
+    assert lib.classic
+    apply_installed_layout(mut lib, "modern|101")
+    assert !lib.classic
+    apply_installed_layout(mut lib, "classic|102")
+    assert lib.classic && lib.layout_stamp == "classic|102"
+}
+
+test "setup themes are independent and never override a later appearance choice" {
+    let lib = Library { folder: "" }
+    for value in ["", "blood", "blood|", "blood|invalid", "blood|0", "classic|15"] {
+        apply_installed_theme(mut lib,value)
+        assert !lib.chosen && !lib.neutral
+    }
+    apply_installed_theme(mut lib,"neutral|15")
+    assert lib.chosen && lib.neutral && lib.classic
+    apply_installed_theme(mut lib,"blood|16")
+    assert lib.chosen && !lib.neutral && lib.classic
+    lib.neutral = true
+    apply_installed_theme(mut lib,"blood|16")
+    assert lib.neutral
+    apply_installed_layout(mut lib,"modern|17")
+    assert lib.neutral && !lib.classic
+}
+
+test "link validation, queries and fragments" {
+    let .Some(link) = endpoint("hTTps://example.org:8443/part%20one.zip?sig=a://b#top") else { assert false
+        return }
+    assert link.path == "/part%20one.zip?sig=a://b"
+    assert link.port == 8443 && link.secure
+    assert endpoint("http://user:pass@example.org/").is_none()
+    assert endpoint("https://:80/").is_none()
+    assert endpoint("file:///something").is_none()
+    assert endpoint("http://host:65536/").is_none()
+    assert endpoint("https://server/link\r\nFoo: bar").is_none()
+}
+
+test "small document icons cover mixed-case files" {
+    assert file_icon("Archive.7Z") == 5
+    assert file_icon("Trip.Mp4") == 6
+    assert file_icon("Map.pdf") == 7
+    assert file_icon("Audio.FLAC") == 8
+    assert file_icon("Picture.JpG") == 9
+    assert file_icon("Image.jpg.txt") == 14
+    assert file_icon("Proposal.DOCX") == 10
+    assert file_icon("Budget.xlsx") == 11
+    assert file_icon("Slideshow.pptx") == 12
+    assert file_icon("setup.MSI") == 13
+    assert file_icon("script.js") == 15
+    assert file_icon("image.ISO") == 16
+    assert file_icon("Body.ttf") == 17
+    assert file_icon("Novel.epub") == 18
+    assert file_icon("unfamiliar.xyzzy") == 4
+}
+
+test "an unanswered folder request cannot enter the active filter" {
+    let pending = Job { id: 2, name: "notes.txt", url: "https://example.com/notes.txt", folder: "Downloads", state: "Choose folder" }
+    assert matches(pending, 0) && matches(pending, 1)
+    assert !matches(pending, 4) && !matches(pending, 2)
+}
+
+test "files stay in the selected directory" {
+    assert suggested_name("/files/Summer%20photos.zip?token=x") == "Summer photos.zip"
+    assert suggested_name("/%2e%2e%2fPro%5cA%3aB") == ".._Pro_A_B"
+    assert suggested_name("/dir/..") == "download"
+    assert suggested_name("/nul.txt") == "_nul.txt"
+    assert suggested_name("/com1.") == "_com1"
+    assert suggested_name("comic.pdf") == "comic.pdf"
+    assert suggested_name("/LPT².zip") == "_LPT².zip"
+    assert numbered("a.b.mp4", 3) == "a.b (3).mp4"
+    assert numbered("file", 1) == "file (1)"
+}
+
+test "speed and time use familiar units" {
+    assert amount(1200000) == "1.2 MB"
+    assert amount(512) == "512 B"
+    assert remaining(3901) == "1 hr 5 min left"
+}
+
+
+test "parts cover the whole file including the last uneven byte" {
+    for size in [1u64, 525001, 25166141, 98765432101, std.u64.MAX] {
+        let n = chunks(size, 32)
+        assert n > 0 && n <= 1024 && n <= size
+        assert boundary(size, n, 0) == 0
+        assert boundary(size, n, n) == size
+        for i in 0..n {
+            assert boundary(size, n, i + 1) > boundary(size, n, i)
+        }
+    }
+}
+
+test "reject stale and out of bounds resume data" {
+    let j = Journal { id: 55, size: 9, tag: "a", written: [5, 1] }
+    assert verified(j, 55, "a", 9)
+    assert !verified(j, 56, "a", 9)
+    assert !verified(j, 55, "b", 9)
+    assert !verified(j, 55, "a", 8)
+    j.written[1] = 5
+    assert !verified(j, 55, "a", 9)
+    j.written.clear()
+    assert !verified(j, 55, "a", 9)
+}
+
+
+test "check full and capped Content-Range before reusing response data" {
+    assert probe_size("bytes 0-1026/1027", 8192) == 1027
+    assert probe_size("bytes 0-8191/5000000", 8192) == 5000000
+    assert probe_size("bytes 0-0/5000000", 1) == 5000000
+    assert probe_size("bytes 1-8192/5000000", 8192) == 0
+    assert probe_size("bytes 0-1026/999", 8192) == 0
+    assert probe_size("bytes 0-0/*", 1) == 0
+}
+
+test "only official HTTPS data links can request host metadata" {
+    let .Some(ep) = endpoint("https://download245.mediafire.com/token/abc123456789012/archive.rar?secret=top") else { assert false
+        return }
+    assert media_key(ep) == "abc123456789012"
+    for url in ["https://download1.mediafire.com.example.com/token/abc123456789012/a",
+        "https://downloadx.mediafire.com/token/abc123456789012/a", "https://download1.mediafire.com/t/abc123456789%20/a",
+        "https://download1.mediafire.com:81/token/abc123456789012/a", "http://download1.mediafire.com/token/abc123456789012/a"] {
+        let .Some(link) = endpoint(url) else { assert false
+            return }
+        assert media_key(link).is_empty()
+    }
+}
+
+test "published checksums bind the public key and exact byte count" {
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let body = "{\"response\":{\"action\":\"file/get_info\",\"file_info\":{\"filename\":\"test.bin\",\"quickkey\":\"abc\",\"hash\":\"$digest\",\"ready\":\"yes\",\"privacy\":\"public\",\"password_protected\":\"no\",\"size\":\"3\"},\"result\":\"Success\"}}"
+    assert published_sha(body, "abc", 3) == digest
+    assert published_sha(body, "abc", 4).is_empty()
+    assert published_sha(body, "abc2", 3).is_empty()
+    assert published_sha(body.replace("public","private"), "abc", 3).is_empty()
+    assert published_sha("{}", "abc", 3).is_empty()
+    assert representation_sha("sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:") == digest
+    assert representation_sha("sha-256=:YQ==:").is_empty()
+}
+
+test "large slow-start transfers stay bounded and adapt reads" {
+    assert starting_lanes(2894270251, 32, 700, false) == 1
+    assert starting_lanes(2894270251, 4, 700, false) == 1
+    assert starting_lanes(2894270251, 32, 700, true) == 4
+    assert starting_lanes(2894270251, 1, 700, false) == 1
+    assert starting_lanes(25166141, 32, 20, false) == 8
+    assert starting_lanes(100000000, 8, 150, false) == 8
+    assert next_read(65536, 524288, 8) == 131072
+    assert next_read(524288, 524288, 8) == 524288
+    assert next_read(65536, 524288, 900) == 32768
+    assert next_read(16384, 524288, 900) == 16384
+}
+
+test "the initial long read is split only at unwritten ticket boundaries" {
+    let j = Journal { tag: "x", id: 1, size: 100000003, written: Vec.filled<u64>(17, 0) }
+    let p = plan_ranges(j, 8, true)
+    assert claim_span(mut p, 0)
+    p.live[0].head = 3
+    for i in 1..8 { assert claim_span(mut p, i) }
+    for i in 3..17 {
+        let matches: u64 = 0
+        for span in p.live {
+            assert span.head >= 3 && span.end > span.head
+            if span.head <= i && span.end > i { matches += 1 }
+        }
+        assert matches == 1
+    }
+    j.written[4] = boundary(j.size,17,5)-boundary(j.size,17,4)
+    j.written[8] = 4096
+    let resumed = plan_ranges(j, 4, false)
+    for span in resumed.pending {
+        assert span.head != 4 && (span.head > 4 || span.end <= 4)
+        assert span.head >= 8 || span.end <= 8
+    }
+}
+
+test "high latency ramp waits for settled sustained throughput" {
+    let ramp = ramp_at(10, 1100, 0)
+    assert !grow(mut ramp, 1010, 500000, 900000000, 1, false)
+    assert grow(mut ramp, 1310, 1500000, 900000000, 1, false)
+    assert !grow(mut ramp, 1880, 6500000, 900000000, 2, false)
+    assert !grow(mut ramp, 2450, 7000000, 900000000, 2, false)
+    assert !grow(mut ramp, 3800, 8500000, 900000000, 2, false)
+    assert grow(mut ramp, 5300, 14000000, 900000000, 2, false)
+}
+
+test "direct resume accepts aligned offsets and an odd completed tail only" {
+    let j = Journal { id: 5, tag: "stable", size: 67108877, written: [4096,33554445], aligned: true }
+    assert verified(j,5,"stable",67108877)
+    assert resumable_direct(j)
+    j.written[0] = 129
+    assert !resumable_direct(j)
+    j.written[0] = 0
+    j.aligned = false
+    assert !resumable_direct(j)
+}
+
+test "new range workers start with disjoint requests of comparable length" {
+    let j = Journal { id: 1, tag: "stable", size: 268435477, written: Vec.filled<u64>(35,0) }
+    let p = plan_ranges(j,8,true)
+    spread_first(mut p,8)
+    let cursor: u64 = 0
+    for slot in 0..8 {
+        assert claim_span(mut p,slot)
+        let range = p.live[slot]
+        assert range.head == cursor
+        assert range.end-range.head == 4 || range.end-range.head == 5
+        cursor = range.end
+    }
+    assert cursor == 35
+}

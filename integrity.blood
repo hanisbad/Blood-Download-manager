@@ -1,0 +1,153 @@
+namespace blooddm
+
+// Advanced jobs come only from an explicit local command. Browser messages
+// cannot set a hash, read a basis file, opt into peers or change the route.
+@derive(std.Json)
+priv struct Recipe {
+    url: str = ""
+    name: str = ""
+    sha256: str = ""
+    size: u64 = 0
+    piece_bytes: u64 = 0
+    pieces: Vec<str> = []
+    basis: str = ""
+    mirrors: Vec<str> = []
+    peers: Vec<str> = []
+    proxies: Vec<str> = []
+}
+
+priv fn digest_text(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for c in s.chars() {
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn legal_recipe(plan: Recipe, peers: bool, paths: bool) -> bool {
+    if endpoint(plan.url).is_none() || plan.name.is_empty() || suggested_name(plan.name) != plan.name { return false }
+    if plan.size > 0x7FFFFFFFFFFFFFFF || plan.mirrors.len()+plan.peers.len()+plan.proxies.len() > 7 { return false }
+    if !peers && !plan.peers.is_empty() || !paths && !plan.proxies.is_empty() { return false }
+    if !plan.pieces.is_empty() {
+        if plan.size == 0 || plan.piece_bytes < 65536 || plan.piece_bytes > 16777216 ||
+            plan.pieces.len() > 65536 || (plan.size-1)/plan.piece_bytes+1 != plan.pieces.len() { return false }
+        for hash in plan.pieces { if !digest_text(hash) { return false } }
+    } else if plan.piece_bytes != 0 { return false }
+    for mirror in plan.mirrors { if endpoint(mirror).is_none() { return false } }
+    for peer in plan.peers { if endpoint(peer).is_none() { return false } }
+    for proxy in plan.proxies {
+        if proxy.is_empty() || proxy.contains("/") || proxy.contains(";") || proxy.contains(" ") ||
+            proxy.contains("=") || proxy.contains("@") || endpoint("http://$proxy").is_none() { return false }
+    }
+    if !plan.sha256.is_empty() { return digest_text(plan.sha256) }
+    plan.mirrors.is_empty() && plan.peers.is_empty() && plan.proxies.is_empty() && plan.pieces.is_empty() && plan.basis.is_empty()
+}
+
+priv fn read_at(file: u64, mut data: [u8], pos: u64) -> bool needs { Disk } {
+    let at = Offset { position: pos }
+    let used = Count {}
+    let n = data.len()
+    Disk.read(file, mut data, n.to_u32(), mut used, mut at) != 0 && used.value.to_u64() == n
+}
+
+// Hash the actual staged bytes using Windows CNG. No file-sized allocation.
+priv fn hash_region(file: u64, pos: u64, n: u64, m: Meter) -> str needs { Disk } {
+    let provider = Word {}
+    if Disk.hash_provider(mut provider, wide("SHA256"), 0, 0) != 0 { return "" }
+    defer Disk.hash_close(provider.value, 0)
+    let state = Word {}
+    if Disk.hash_create(provider.value, mut state, 0, 0, 0, 0, 0) != 0 { return "" }
+    defer Disk.hash_destroy(state.value)
+    let buf = Vec.filled<u8>(std.num.min(524288u64, n), 0)
+    let i: u64 = 0
+    while i < n {
+        let count = std.num.min(n-i, buf.len())
+        if m.stop.load(.Acquire) || !read_at(file, mut buf.items.slice_mut(0, count), pos+i) ||
+            Disk.hash_append(state.value, buf[0..count], count.to_u32(), 0) != 0 { return "" }
+        i += count
+        m.checked.store(i,.Relaxed)
+    }
+    let digest = Vec.filled<u8>(32, 0)
+    if Disk.hash_result(state.value, mut digest.items.slice_mut(0, 32), 32, 0) != 0 { return "" }
+    std.enc.hex_str(digest)
+}
+
+priv fn copy_region(source: u64, dest: u64, start: u64, n: u64, m: Meter) -> bool needs { Disk } {
+    let buf = Vec.filled<u8>(std.num.min(524288u64,n), 0)
+    let i: u64 = 0
+    while i < n {
+        let count = std.num.min(n-i, buf.len())
+        if m.stop.load(.Acquire) || !read_at(source, mut buf.items.slice_mut(0,count), start+i) ||
+            !write_at(dest, buf[0..count], start+i) { return false }
+        i += count
+    }
+    true
+}
+
+priv fn local_basis(path: str) -> u64 needs { Disk } {
+    if path.is_empty() { return std.u64.MAX }
+    // OPEN_EXISTING, read-only, prevent writers or rename during verification.
+    Disk.open(wide(path), 0x80000000, 1, 0, 3, 0x00200080, 0)
+}
+
+priv fn reuse_whole(plan: Recipe, dest: u64, m: Meter) -> bool needs { Disk } {
+    if plan.sha256.is_empty() || plan.basis.is_empty() || !plan.pieces.is_empty() { return false }
+    let source = local_basis(plan.basis)
+    if source == std.u64.MAX { return false }
+    defer Disk.close(source)
+    let n = length(source)
+    if n == std.u64.MAX || plan.size != 0 && plan.size != n || hash_region(source,0,n,m) != plan.sha256 { return false }
+    if !resize(dest,n) || !copy_region(source,dest,0,n,m) { return false }
+    m.total.store(n,.Release)
+    m.done.store(n,.Release)
+    m.reused.store(n,.Release)
+    true
+}
+
+// The exclusive unbuffered handle stays open through verification. Use the
+// event's low bit to suppress completion packets after the transfer port is
+// gone. Round only the ReadFile request; hash exactly the bytes on disk.
+priv fn hash_aligned(file: u64, n: u64, m: Meter) -> str needs { Disk } {
+    let provider = Word {}
+    if Disk.hash_provider(mut provider, wide("SHA256"), 0, 0) != 0 { return "" }
+    defer Disk.hash_close(provider.value, 0)
+    let state = Word {}
+    if Disk.hash_create(provider.value, mut state, 0, 0, 0, 0, 0) != 0 { return "" }
+    defer Disk.hash_destroy(state.value)
+    let event = Disk.new_event(0,1,0,0)
+    if event == 0 { return "" }
+    defer Disk.close(event)
+    // Split the same 2 MiB budget into two page-aligned slots. While Windows
+    // reads the next slot, BCrypt can consume the previous one in file order.
+    let capacity = 1048576u64
+    let buffer = Disk.pages(0,2*capacity,0x3000,4)
+    if buffer == 0 { return "" }
+    defer { let _ = Disk.free_pages(buffer,0,0x8000) }
+    let pos: u64 = 0
+    let next = buffer
+    let previous = buffer+capacity
+    let pending: u32 = 0
+    while pos < n {
+        if m.stop.load(.Acquire) { return "" }
+        let count = std.num.min(n-pos,capacity)
+        let want = ((count+4095)/4096*4096).to_u32()
+        let at = Offset { position: pos, event: event | 1 }
+        let actual = Count {}
+        if Disk.read_pages(file,next,want,0,mut at) == 0 && Disk.error() != 997 { return "" }
+        let ok = pending == 0 || Disk.hash_pages(state.value,previous,pending,0) == 0
+        // Always drain the outstanding read, including errors or cancellation.
+        // Both the overlapping I/O structure and its memory must remain valid.
+        if Disk.wait_control(file,mut at,mut actual,1) == 0 || actual.value.to_u64() != count || !ok { return "" }
+        m.checked.store(pos,.Relaxed)
+        let ready = next
+        next = previous
+        previous = ready
+        pending = actual.value
+        pos += count
+    }
+    if m.stop.load(.Acquire) || (pending > 0 && Disk.hash_pages(state.value,previous,pending,0) != 0) { return "" }
+    m.checked.store(n,.Relaxed)
+    let digest = Vec.filled<u8>(32,0)
+    if Disk.hash_result(state.value,mut digest.items.slice_mut(0,32),32,0) != 0 { return "" }
+    std.enc.hex_str(digest)
+}

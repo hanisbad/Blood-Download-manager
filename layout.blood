@@ -1,0 +1,294 @@
+namespace blooddm
+
+priv fn flag(w: u64, key: str, on: bool) needs { Win } {
+    if on { let _ = Win.set_prop(w, wide(key), 1) }
+    else { let _ = Win.remove_prop(w, wide(key)) }
+}
+
+priv fn compact_mode(w: u64) -> bool needs { Win } {
+    Win.prop(w, wide("Compact")) != 0
+}
+
+priv fn side_width(w: u64) -> i32 needs { Win } {
+    let width = client(w).right
+    if compact_mode(w) { scale(if width < scale(625) { 136 } else { 160 }) }
+    else { scale(if width < scale(724) { 152 } else if width < scale(960) { 182 } else { 216 }) }
+}
+
+priv fn margin(w: u64) -> i32 needs { Win } {
+    scale(if compact_mode(w) || client(w).right < scale(960) { 20 } else { 32 })
+}
+
+priv fn footer(w: u64) -> i32 needs { Win } {
+    scale(if compact_mode(w) { 34 } else { 40 })
+}
+
+priv fn field_y(w: u64) -> i32 needs { Win } {
+    scale(if compact_mode(w) || client(w).bottom < scale(430) { 81 } else { 110 })
+}
+
+priv fn row_height(w: u64) -> i32 needs { Win } {
+    scale(if Win.prop(w, wide("Dense")) != 0 || client(w).bottom < scale(if compact_mode(w) { 360 } else { 410 }) { 34 } else { 54 })
+}
+
+// Header, list painter and pointer hit test share these pixel boundaries.
+// Compact mode keeps the status and row action at every width.
+@derive(Copy)
+priv struct Columns { size: i32, status: i32, speed: i32, action: i32 }
+
+priv fn columns(width: i32, compact: bool) -> Columns needs { Win } {
+    let action = width - scale(if width < scale(525) && !compact { 95 } else if width < scale(440) { 105 } else if compact { 144 } else { 152 })
+    let rate = action - scale(if !compact && width >= scale(602) { 96 } else { 0 })
+    let status = rate - std.num.min(scale(if compact { 136 } else if width < scale(670) { 106 } else { 144 }), std.num.max(scale(88), rate*42/100))
+    let size = status - scale(if compact { 0 } else if width < scale(550) { 73 } else { 90 })
+    Columns { size, status, speed: rate, action }
+}
+
+priv fn list_top(w: u64) -> i32 needs { Win } {
+    let gap = if compact_mode(w) { 87 } else if client(w).bottom < scale(410) { 113 } else { 121 }
+    field_y(w) + scale(gap)
+}
+
+priv fn headers(v: View) needs { Win } {
+    let w = v.w
+    let width = client(Win.ctrl(w, 121)).right
+    if width <= scale(300) { return }
+    let col = columns(width, v.compact)
+    let x = side_width(w)
+    let y = list_top(w) - scale(33)
+    let h = scale(32)
+    place(w, 180, x, y, col.size, h)
+    place(w, 181, x+col.size, y, col.status-col.size, h)
+    place(w, 182, x+col.status, y, (if v.files { col.action } else { col.speed })-col.status, h)
+    place(w, 183, x+col.speed, y, col.action-col.speed, h)
+    place(w, 184, x+col.action, y, width-col.action, h)
+    let visible = !v.compact && !v.visible.is_empty()
+    for id in [180u64, 181, 182, 184] { show(w, id.to_i32(), visible) }
+    show(w, 183, col.action > col.speed && visible && !v.files)
+}
+
+priv fn sidebar(w: u64, compact: bool) needs { Win } {
+    let side = side_width(w)
+    let waves = wave_height(w)
+    let edge = client(w).bottom - footer(w)
+    place(w, 126, 1, edge-waves, client(w).right-2, waves)
+    show(w, 126, waves > 0)
+    let bottom = edge - waves/6
+    let graph = !compact && bottom >= scale(416) && Win.prop(w, wide("Live")) != 0
+    let cat = Win.prop(w, wide("Neutral")) != 0
+    let d = if cat { std.num.min(side-scale(19),scale(if compact { 125 } else { 160 })) }
+        else { scale(if compact { 58 } else { 80 }) }
+    let height = if cat { d*112/160 } else { d*126/100 }
+    let left = (side - scale(if cat { 14 } else { 32 }) - d)/2
+    place(w, 127, left, bottom-height, d, height)
+    place(w, 129, scale(14), bottom-height-scale(43), side-scale(30), scale(33))
+    let end = scale(if compact { 145 } else if Win.prop(w, wide("Files")) != 0 { 432 } else { 391 })
+    let room = bottom-height >= end
+    let mascot = room && Win.prop(w, wide("Courier")) != 0 && Win.number(w, -21) == 0
+    if !mascot { place(w, 129, scale(14), bottom-scale(45), side-scale(30), scale(33)) }
+    show(w, 129, graph && (if mascot { bottom-height } else { bottom }) >= end+scale(43))
+    show(w, 127, mascot)
+}
+
+priv fn folder_buttons(v: View, folder: str, bulk: bool) needs { Win, Gdi } {
+    let w = v.w
+    let dc = Win.dc(w)
+    let old = Gdi.select(dc, v.fonts[1])
+    let size: Vec<i32> = [0, 0]
+    let path = wide(folder)
+    let _ = Gdi.measure(dc, path, (path.len()-1).to_i32(), mut size.items.slice_mut(0, 2))
+    let _ = Gdi.select(dc, old)
+    Win.release_dc(w, dc)
+    let _ = Win.set_prop(w,wide("FolderWidth"),(size[0]+scale(59)).to_u64())
+    flag(w,"BulkButton",bulk)
+    position_folder(w)
+}
+
+priv fn position_folder(w: u64) needs { Win } {
+    let x = side_width(w)
+    let right = client(w).right-margin(w)
+    let y = field_y(w)+scale(50)
+    let bulk = Win.prop(w,wide("BulkButton")) != 0
+    let width = std.num.min(right-x-scale(if bulk { 174 } else { 62 }),Win.prop(w,wide("FolderWidth")).to_i32())
+    place(w, 102, x, y, width, scale(30))
+    place(w, 106, x+width, y, scale(62), scale(30))
+    place(w, 113, right-scale(112), y, scale(112), scale(30))
+    place(w, 114, right-scale(112), y, scale(112), scale(30))
+}
+
+priv fn fit_list(v: View) needs { Win } {
+    let w = v.w
+    let x = side_width(w)
+    let top = list_top(w)
+    let room = client(w).bottom - footer(w) - wave_height(w) - top - scale(4)
+    let row = row_height(w)
+    let requested = row * std.num.min(1000u64, v.visible.len()).to_i32()
+    let height = std.num.max(row, std.num.min(requested, room))
+    place(w, 121, x, top, client(w).right-margin(w)-x, height)
+}
+
+priv fn layout(v: View) needs { Win } {
+    let w = v.w
+    if Win.minimized(w) != 0 { return }
+    flag(w, "Compact", v.compact)
+    flag(w, "Panel", v.page != 0)
+    let was_desk = desktop(w)
+    flag(w, "Desk", desk(v))
+    if desk(v) != was_desk {
+        let _ = Win.dwm(w,33,Count { value: if desk(v) { 1 } else { 2 } },4)
+    }
+    // SetWindowPos can preserve the old pixels of shared controls (especially
+    // the blank status label) when switching between Classic and Modern.
+    defer {
+        if desk(v) != was_desk { let _ = Win.redraw(w,client(w),0,0x85) }
+    }
+    let area = client(w)
+    let width = area.right
+    let h = area.bottom
+    let x = side_width(w)
+    let right = width - margin(w)
+    let inner = right - x
+    let y = field_y(w)
+    let top = list_top(w)
+    let bottom = h - footer(w)
+    let slim = x <= scale(152)
+    // Classic has its own caption geometry. Don't move the buttons twice or
+    // briefly show the Modern wordmark over the toolbar on each resize.
+    let notice = notice_kind(w) != 0
+    if !desk(v) || notice {
+        for id in 165..168 {
+            place(w, id.to_i32(), width - scale(8+(168-id.to_i32())*40), scale(6), scale(40), scale(36))
+        }
+    }
+    label(w, 166, if Win.zoom(w) != 0 { "Restore" } else { "Maximize" })
+    if notice {
+        place_notice(w)
+        return
+    }
+    layout_settings(v)
+    file_layout(v)
+    if desk(v) {
+        layout_desk(v)
+        return
+    }
+    if was_desk { hide_desk(w) }
+    fixed(w, 160, if slim { 14 } else { 25 }, 24, if slim { 104 } else { 114 }, if slim { 19 } else { 21 })
+    show(w, 160, v.page != 1)
+    // Keep the layout switch and language menu visible without opening Settings.
+    show(w,163,v.page == 0)
+    place(w,163,width-scale(246),scale(6),scale(112),scale(36))
+    label(w,161,"Settings")
+    if v.page != 0 {
+        for id in [102u64,103,104,106,108,110,112,113,114,118,120,121,122,124,125,126,127,128,129,
+            130,131,132,133,161,180,181,182,183,184] { show(w, id.to_i32(), false) }
+        Win.invalidate(w, 0, 1)
+        return
+    }
+    for id in [108u64,124,125,161] { show(w, id.to_i32(), true) }
+    show(w, 130, !v.compact)
+    for id in [103u64, 104, 102, 106] { show(w, id.to_i32(), !v.files) }
+    let left = scale(if slim { 5 } else { 16 })
+    let nav_width = x-left-scale(if x >= scale(210) { 32 } else { 8 })
+    let nav = [110u64, 120, 118, 112, 131, 240, 133, 161]
+    let nav_room = bottom-wave_height(w)-scale(5)
+    let short = nav_room < scale(392)
+    let step = if short { std.num.min(scale(34),(nav_room-scale(55))/8) } else { scale(36) }
+    for i in 0..nav.len() {
+        let id = nav[i].to_i32()
+        if v.files {
+            if id != 161 && id != 240 { show(w, id, false) }
+            continue
+        }
+        let pos = scale(if short { 55 } else if i > 4 { 96 } else { 82 }) + i.to_i32()*step
+        place(w, id, left, pos, nav_width, step)
+        show(w, id, !v.compact || id == 161)
+    }
+    show(w, 132, v.compact)
+    if v.compact {
+        place(w, 132, left, scale(65), nav_width, scale(36))
+        place(w, 161, left, scale(101), nav_width, scale(36))
+    }
+    sidebar(w, v.compact)
+    let cy = y-scale(if v.compact || h < scale(430) { 25 } else { 38 })
+    let search = scale(if inner < scale(575) { 135 } else { 180 })
+    let _ = Win.send(Win.ctrl(w, 108), 48, v.fonts[if v.compact || inner < scale(530) { 5u64 } else { 3u64 }], 1)
+    place(w, 108, x, cy-scale(21), inner - (if v.compact { 0 } else { search+scale(10) }), scale(42))
+    place(w, 130, right-search+scale(25), cy-scale(10), search-scale(26), scale(20))
+    place(w, 103, x+scale(13), y+scale(12), inner-scale(150), scale(20))
+    place(w, 104, right-scale(114), y, scale(114), scale(44))
+    position_folder(w)
+    let row = row_height(w)
+    let list = Win.ctrl(w, 121)
+    if Win.send(list, 0x1a1, 0, 0) != row.to_u64() { let _ = Win.send(list, 0x1a0, 0, row.to_u64()) }
+    fit_list(v)
+    place(w, 122, x, top, inner, std.num.min(scale(130), std.num.max(row, bottom - top - wave_height(w))))
+    headers(v)
+    let status = scale(if inner < scale(570) { 157 } else { 220 })
+    place(w, 125, x, bottom, status, footer(w))
+    place(w, 124, x+status, bottom, inner-status, footer(w))
+    place(w, 128, x, bottom - wave_height(w) - scale(3), inner, scale(3))
+    Win.invalidate(w, 0, 1)
+}
+
+priv fn work_area(monitor: u64) -> Rect needs { Win } {
+    let info = Vec.filled<i32>(10,0)
+    info[0] = 40
+    if Win.monitor_info(monitor,mut info.items.slice_mut(0,10)) == 0 {
+        return box(0,0,Win.metric(0),Win.metric(1))
+    }
+    Rect { left: info[5], top: info[6], right: info[7], bottom: info[8] }
+}
+
+// Respect Windows scaling unless even the minimum full layout would extend
+// beyond the usable desktop, for example after docking a small display.
+priv fn fit_dpi(dpi: i32, area: Rect) -> i32 {
+    let max_x = (area.right-area.left)*96/630
+    let max_y = (area.bottom-area.top)*96/360
+    std.num.max(1,std.num.min(dpi,std.num.min(max_x,max_y)))
+}
+
+test "display scaling keeps a minimum window inside the work area" {
+    assert fit_dpi(240,box(-3840,0,3840,2040)) == 240
+    assert fit_dpi(144,box(0,0,800,560)) == 121
+    assert fit_dpi(192,box(0,-720,1280,680)) == 181
+}
+
+priv fn default_frame(area: Rect, compact: bool, classic: bool) -> Rect needs { Win } {
+    let width = if compact { scale(660) } else if classic { px(1260) } else { scale(1060) }
+    let height = if compact { scale(370) } else if classic { px(650) } else { scale(680) }
+    let available = area.right-area.left
+    let room = area.bottom-area.top
+    width = std.num.min(width,std.num.max(scale(if compact { 550 } else { 630 }),available-scale(30)))
+    height = std.num.min(height,std.num.max(scale(if compact { 320 } else { 360 }),room-scale(30)))
+    box(area.left+(available-width)/2,area.top+(room-height)/2,width,height)
+}
+
+priv fn restore_frame(v: View) needs { Win } {
+    let r = default_frame(work_area(Win.monitor(v.w,2)),v.compact,v.classic)
+    Win.place(v.w,0,r.left,r.top,r.right-r.left,r.bottom-r.top,0x14)
+}
+
+priv fn set_mode(mut v: View, compact: bool) needs { Win } {
+    if compact == v.compact { return }
+    let w = v.w
+    if Win.minimized(w) != 0 { Win.show(w,9) }
+    let maximized = Win.zoom(w) != 0
+    if maximized { Win.show(w,9) }
+    let previous = Rect {}
+    Win.bounds(w,mut previous)
+    if compact { v.full_bounds = previous
+        v.full_maximized = maximized }
+    else { v.compact_bounds = previous }
+    v.compact = compact
+    v.first_job = 0
+    flag(w,"Compact",compact)
+    let r = if compact { v.compact_bounds } else { v.full_bounds }
+    if r.right > r.left { Win.place(w,0,r.left,r.top,r.right-r.left,r.bottom-r.top,0x14) }
+    else { restore_frame(v) }
+    if !compact && v.full_maximized { Win.show(w,3) }
+    layout(v)
+}
+
+priv fn full_view(mut v: View) needs { Win } {
+    set_mode(mut v, false)
+}

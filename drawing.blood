@@ -1,0 +1,111 @@
+namespace blooddm
+
+priv extern service Gdi {
+    fn dib(dc: u64, x: i32, y: i32, width: u32, height: u32, sx: i32, sy: i32, start: u32, lines: u32,
+        @ptr pixels: [u32], @ptr info: [i32], colors: u32) -> i32 = "SetDIBitsToDevice"
+    fn rounded_region(x: i32, y: i32, right: i32, bottom: i32, width: i32, height: i32) -> u64 = "CreateRoundRectRgn"
+    fn polygon(@ptr xy: [i32], n: i32, rule: i32) -> u64 = "CreatePolygonRgn"
+    fn clip(dc: u64, clip_shape: u64) = "SelectClipRgn"
+    fn color(dc: u64, rgb: u32) = "SetTextColor"
+    fn bg(dc: u64, rgb: u32) = "SetBkColor"
+    fn mode(dc: u64, value: i32) = "SetBkMode"
+    fn sys(index: i32) -> u32 = "GetSysColor"
+    fn sys_brush(index: i32) -> u64 = "GetSysColorBrush"
+    fn brush(color: u32) -> u64 = "CreateSolidBrush"
+    fn brush_color(dc: u64, color: u32) = "SetDCBrushColor"
+    fn stock(kind: i32) -> u64 = "GetStockObject"
+    fn pen(style: i32, width: i32, color: u32) -> u64 = "CreatePen"
+    fn select(dc: u64, object: u64) -> u64 = "SelectObject"
+    fn delete(object: u64) = "DeleteObject"
+    fn fill(dc: u64, box: Rect, brush: u64) = "FillRect"
+    fn rounded(dc: u64, x: i32, y: i32, r: i32, b: i32, rx: i32, ry: i32) = "RoundRect"
+    fn font(height: i32, width: i32, angle: i32, orient: i32, weight: i32, italic: u32, underline: u32, strike: u32,
+        charset: u32, output: u32, clip: u32, quality: u32, pitch: u32, @ptr face: [u16]) -> u64 = "CreateFontW"
+    fn draw(dc: u64, @ptr text: [u16], n: i32, mut area: Rect, flags: u32) -> i32 = "DrawTextW"
+    fn measure(dc: u64, @ptr text: [u16], n: i32, @ptr mut size: [i32]) -> i32 = "GetTextExtentPoint32W"
+    fn icon(dc: u64, x: i32, y: i32, icon: u64, width: i32, height: i32, step: u32, brush: u64, flags: u32) = "DrawIconEx"
+    fn focus(dc: u64, area: Rect) = "DrawFocusRect"
+    fn start(dc: u64, x: i32, y: i32, old: u64) = "MoveToEx"
+    fn line(dc: u64, x: i32, y: i32) = "LineTo"
+    fn memory(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(dc: u64, width: i32, height: i32) -> u64 = "CreateCompatibleBitmap"
+    fn copy(dst: u64, x: i32, y: i32, width: i32, height: i32, src: u64, sx: i32, sy: i32, how: u32) = "BitBlt"
+    fn release(dc: u64) = "DeleteDC"
+
+    fn start_plus(mut token: Word, options: GraphicsStartup, output: u64) -> i32 = "GdiplusStartup"
+    fn end_plus(token: u64) = "GdiplusShutdown"
+    fn graphics(dc: u64, mut g: Word) -> i32 = "GdipCreateFromHDC"
+    fn finish(g: u64) = "GdipDeleteGraphics"
+    fn antialias(g: u64, mode: i32) = "GdipSetSmoothingMode"
+    fn offset(g: u64, mode: i32) = "GdipSetPixelOffsetMode"
+    fn solid(argb: u32, mut brush: Word) -> i32 = "GdipCreateSolidFill"
+    fn gradient(r: Rect, top: u32, bottom: u32, direction: i32, wrap: i32, mut brush: Word) -> i32 = "GdipCreateLineBrushFromRectI"
+    fn drop_brush(brush: u64) = "GdipDeleteBrush"
+    fn path(mode: i32, mut path: Word) -> i32 = "GdipCreatePath"
+    fn arc(path: u64, x: i32, y: i32, width: i32, height: i32, start: f32, sweep: f32) = "GdipAddPathArcI"
+    fn close_path(path: u64) = "GdipClosePathFigure"
+    fn fill_path(g: u64, brush: u64, path: u64) -> i32 = "GdipFillPath"
+    fn drop_path(path: u64) = "GdipDeletePath"
+    fn stroke(argb: u32, width: f32, unit: i32, mut pen: Word) -> i32 = "GdipCreatePen1"
+    fn polyline(g: u64, pen: u64, @ptr points: [i32], count: i32) = "GdipDrawLinesI"
+    fn drop_pen(pen: u64) = "GdipDeletePen"
+}
+
+@repr(C)
+@derive(Copy)
+priv struct GraphicsStartup {
+    version: u32 = 1
+    callback: u64 = 0
+    no_threads: i32 = 0
+    no_codecs: i32 = 1
+}
+
+priv fn opacity(rgb: u32) -> u32 {
+    0xff000000 | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
+}
+
+// Use a coverage mask on the actual curve, including capsule ends and
+// button edges. A second inset fill keeps outlines exactly one pixel wide.
+priv fn shape(g: u64, area: Rect, radius: i32, top: u32, bottom: u32) -> bool needs { Gdi } {
+    let width = area.right-area.left
+    let height = area.bottom-area.top
+    if width < 1 || height < 1 { return true }
+    let path = Word {}
+    if Gdi.path(0, mut path) != 0 { return false }
+    defer Gdi.drop_path(path.value)
+    let d = std.num.max(1,std.num.min(2*radius, std.num.min(width,height)))
+    let x = area.left
+    let y = area.top
+    let right = area.right-d
+    let base = area.bottom-d
+    Gdi.arc(path.value, x, y, d, d, 180.0f32, 90.0f32)
+    Gdi.arc(path.value, right, y, d, d, 270.0f32, 90.0f32)
+    Gdi.arc(path.value, right, base, d, d, 0.0f32, 90.0f32)
+    Gdi.arc(path.value, x, base, d, d, 90.0f32, 90.0f32)
+    Gdi.close_path(path.value)
+    let brush = Word {}
+    if top == bottom {
+        if Gdi.solid(opacity(top), mut brush) != 0 { return false }
+    } else {
+        let bounds = Rect { left: x, top: y, right: width, bottom: height }
+        if Gdi.gradient(bounds, opacity(top), opacity(bottom), 1, 0, mut brush) != 0 { return false }
+    }
+    defer Gdi.drop_brush(brush.value)
+    Gdi.fill_path(g, brush.value, path.value) == 0
+}
+
+priv fn smooth_box(dc: u64, r: Rect, radius: i32, top: u32, bottom: u32, edge: u32) -> bool needs { Gdi } {
+    let g = Word {}
+    if Gdi.graphics(dc, mut g) != 0 { return false }
+    defer Gdi.finish(g.value)
+    Gdi.antialias(g.value, 4)
+    Gdi.offset(g.value, 4)
+    if edge == top { return shape(g.value, r, radius, top, bottom) }
+    if !shape(g.value, r, radius, edge, edge) { return false }
+    let inside = Rect { left: r.left+1, top: r.top+1, right: r.right-1, bottom: r.bottom-1 }
+    shape(g.value, inside, radius-1, top, bottom)
+}
+
+priv fn stop_drawing(status: i32, token: u64) needs { Gdi } {
+    if status == 0 { Gdi.end_plus(token) }
+}

@@ -1,0 +1,102 @@
+namespace blooddm
+
+// An expected checksum binds all ranges even on servers which do not send
+// any usable HTTP validator. It is checked against the staged file in full.
+// An HTTP Content-Digest on a 206 covers only that response, so never use it.
+priv struct Proof { sha256: str = "" }
+
+priv fn representation_sha(value: str) -> str {
+    for part in value.split(",") {
+        let field = part.trim()
+        if field.starts_with("sha-256=:") && field.ends_with(":") && field.len() == 54 {
+            let bytes = std.enc.base64_decode_vec(field[9..53], .Standard) ?? []
+            if bytes.len() == 32 { return std.enc.hex_str(bytes) }
+        }
+    }
+    ""
+}
+
+priv fn repr_hash(r: u64) -> str needs { Http } {
+    let data = Vec.filled<u16>(1024, 0)
+    let n = Count { value: 2048 }
+    if Http.query_named(r, 65535, wide("Repr-Digest"), mut data.items.slice_mut(0, 1024), mut n, 0) == 0 { return "" }
+    representation_sha(std.utf16.utf16_to_utf8_lossy(data[0..n.value.to_u64() / 2]))
+}
+
+// Accept only MediaFire's HTTPS data nodes and the canonical download URL
+// shape. Never send a signed URL, a query string, or the user's file name
+// to the metadata API. The only variable sent is the provider's file key.
+priv fn media_key(ep: Endpoint) -> str {
+    if !ep.secure || ep.port != 443 { return "" }
+    let host = std.text.ascii_lower_str(ep.host)
+    if !host.starts_with("download") || !host.ends_with(".mediafire.com") || host.len() < 23 { return "" }
+    for c in host[8..host.len()-14].chars() {
+        if c < 48 || c > 57 { return "" }
+    }
+    let fields = ep.path.split("?")[0].split("/")
+    if fields.len() != 4 || fields[1].is_empty() || fields[3].is_empty() { return "" }
+    let key = fields[2]
+    if key.len() < 10 || key.len() > 24 { return "" }
+    for c in key.chars() {
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57) { return "" }
+    }
+    key.clone()
+}
+
+@derive(std.Json)
+priv struct PublicFile {
+    quickkey: str
+    size: str
+    hash: str
+    ready: str
+    privacy: str
+    password_protected: str
+}
+
+@derive(std.Json)
+priv struct FileInfo { result: str, file_info: PublicFile }
+
+@derive(std.Json)
+priv struct FileInfoReply { response: FileInfo }
+
+priv fn published_sha(body: str, key: str, size: u64) -> str {
+    let reply = try std.json.decode<FileInfoReply>(body)
+    let .Ok(doc) = move reply else { return "" }
+    let file = doc.response.file_info
+    if doc.response.result != "Success" || file.ready != "yes" || file.privacy != "public" ||
+        file.password_protected != "no" || file.quickkey != key || file.size != "$size" { return "" }
+    let sha = std.text.ascii_lower_str(file.hash)
+    if digest_text(sha) { sha } else { "" }
+}
+
+// Fail closed to ordinary single-response mode if the provider is unavailable.
+// This separate session has short timeouts and will not follow a redirect.
+priv fn media_info(key: str, m: Meter) -> str needs { Http, Native } {
+    if key.is_empty() || m.stop.load(.Acquire) { return "" }
+    let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
+    if session == 0 { return "" }
+    defer Http.close(session)
+    let _ = Http.timeouts(session, 1500, 1800, 1800, 2500)
+    if Http.option(session, 88, Count { value: 0 }, 4) == 0 { return "" }
+    let service = Endpoint { secure: true, host: "www.mediafire.com", port: 443,
+        path: "/api/1.5/file/get_info.php?quick_key=$key&response_format=json" }
+    let conn = Http.connect(session, wide(service.host), service.port, 0)
+    if conn == 0 { return "" }
+    defer Http.close(conn)
+    let r = request(conn, service, "Accept: application/json\r\n")
+    if r == 0 { return "" }
+    defer Http.close(r)
+    if status_code(r) != 200 || !plain(r) { return "" }
+    let buf = Vec.filled<u8>(32768, 0)
+    let used = Count {}
+    let n: u64 = 0
+    let deadline = Native.ticks() + 2500
+    while n < 32768 && !m.stop.load(.Acquire) && Native.ticks() <= deadline {
+        if Http.read(r, mut buf.items.slice_mut(n, 32768), (32768 - n).to_u32(), mut used) == 0 { return "" }
+        if used.value == 0 {
+            return std.text.from_utf8_slice(buf[0..n]) ?? ""
+        }
+        n += used.value.to_u64()
+    }
+    ""
+}

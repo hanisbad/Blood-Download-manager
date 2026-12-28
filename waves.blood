@@ -1,0 +1,68 @@
+namespace blooddm
+
+// The footer is a short strip. Only it and the mascot redraw on a wave tick.
+// Keep space for the first two rows even when the user shrinks the window.
+priv fn wave_height(w: u64) -> i32 needs { Win } {
+    if Win.number(w, -21) != 0 { return 0 }
+    let height = client(w).bottom
+    let desired = scale(if height < scale(430) { 15 } else if compact_mode(w) { 18 } else { 28 })
+    let rows = if compact_mode(w) { 2 } else { 1 }
+    let reserved = field_y(w) + scale(if compact_mode(w) { 92 } else { 126 }) + footer(w) + rows * row_height(w)
+    std.num.min(desired, std.num.max(0, height-reserved))
+}
+
+// A pair of quadratic half cycles has a continuous tangent at the joins.
+// Values are in 1/256ths of a pixel, including the antialiased meniscus.
+priv fn swell(t: i32) -> i32 {
+    let x = t % 512
+    let v = x * (512-x) / 256
+    if t % 1024 < 512 { v } else { -v }
+}
+
+priv fn coverage(d: i32) -> u32 {
+    std.num.min(64, std.num.max(0, (d+128)/4)).to_u32()
+}
+
+priv fn paint_wave(dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let w = Win.parent(item.window)
+    let strip = Win.ctrl(w, 126)
+    let space = client(strip).bottom
+    let h = if Win.prop(w, wide("Live")) != 0 { space } else { (space*2+2)/5 }
+    let span = client(strip).right
+    if h <= 0 || span <= 0 || Win.number(strip, -16) & 0x10000000 == 0 { return }
+    let rect = Rect {}
+    let here = Rect {}
+    Win.bounds(strip, mut rect)
+    Win.bounds(item.window, mut here)
+    let phase = Win.number(strip, -21).to_i32()
+    let width = item.right
+    let cool = Win.prop(w, wide("Neutral")) != 0
+    let light = Win.prop(w, wide("Light")) != 0
+    // SetDIBitsToDevice takes BGRX bytes, the inverse of a GDI COLORREF.
+    let sky = (p.bg & 0xff00) | ((p.bg & 255) << 16) | ((p.bg >> 16) & 255)
+    let crest_color: u32 = if cool { 0x57ddef } else { 0xff7971 }
+    let sea: u32 = if cool { 0x189fc2 } else { 0xd53130 }
+    let deep: u32 = if cool { 0x0a5e89 } else { 0x9c2120 }
+    let far = blend(sky, sea, if light { 18 } else { 24 })
+    let header: Vec<i32> = [40, width, -h, 2097153, 0, 0, 0, 0, 0, 0]
+    let pixels = Vec.filled<u32>((width*h).to_u64(), sky)
+    let rim = if h < scale(15) { 160 } else { scale(2)*118 }
+    for column in 0..width.to_u64() {
+        let x = (column.to_i32()+here.left-rect.left)*1024/span
+        let back = h*(400 + swell(2*x+phase*2+230)/2 + swell(3*x+phase*4+540)/4)/4
+        let front = h*(570 + swell(2*x+2380-phase*4)*2/3 + swell(x+1100-phase*2)/4)/4
+        let depth = h*256-front
+        for y in (std.num.min(back,front)/256).to_u64()..h.to_u64() {
+            let pos = y.to_i32()*256
+            let d = pos-front
+            let c = if d >= 128 { sea } else { blend(sky, far, coverage(pos-back)) }
+            if d > -128 {
+                let tone = blend(sea, deep, std.num.min(64,std.num.max(0,d*64/depth)).to_u32())
+                let shine = blend(tone, crest_color, coverage(rim-d)*3/4)
+                c = blend(c, shine, coverage(d))
+            }
+            pixels[y*width.to_u64()+column] = c
+        }
+    }
+    let _ = Gdi.dib(dc, 0, rect.top-here.top+space-h, width.to_u32(), h.to_u32(), 0, 0, 0, h.to_u32(), pixels, header, 0)
+}

@@ -1,0 +1,35 @@
+namespace blooddm
+
+// Only explicit switch changes animate. Hover is a single state change.
+priv fn animate_control(w: u64, timer: u64) needs { Win } {
+    let parent = Win.parent(w)
+    if Win.prop(parent, wide("Still")) != 0 || Win.number(parent, -21) != 0 || Win.minimized(parent) != 0 { return }
+    if Win.timer(w, timer, 16, 0) != 0 { let _ = Win.set_prop(w, wide("SwitchFrame"), 1) }
+}
+
+priv fn motion_tick(w: u64, timer: u64) needs { Win } {
+    let key = wide("SwitchFrame")
+    let frame = Win.prop(w, key)
+    let parent = Win.parent(w)
+    if frame >= 7 || frame == 0 || Win.number(w, -16) & 0x10000000 == 0 ||
+        Win.minimized(parent) != 0 || Win.prop(parent, wide("Still")) != 0 {
+        Win.stop_timer(w, timer)
+        let _ = Win.remove_prop(w, key)
+        if frame == 0 { return }
+    } else { let _ = Win.set_prop(w, key, frame+1) }
+    Win.invalidate(w, 0, 0)
+}
+
+// An ease-out curve on a 0..64 scale. Final appearance is immediate with
+// Windows animations turned off.
+priv fn transition(w: u64, key: str, on: bool) -> u32 needs { Win } {
+    let frame = Win.prop(w, wide(key)).to_u32()
+    let t = if frame == 0 || frame >= 8 { 0u32 } else { (8-frame)*(8-frame) }
+    if on { 64-t } else { t }
+}
+
+priv fn blend(from: u32, to: u32, amount: u32) -> u32 {
+    let low = ((from & 0xff00ff)*(64-amount) + (to & 0xff00ff)*amount) >> 6
+    let mid = ((from & 0xff00)*(64-amount) + (to & 0xff00)*amount) >> 6
+    (low & 0xff00ff) | (mid & 0xff00)
+}

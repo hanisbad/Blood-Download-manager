@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:">
+<title>ブラウザーを Blood に接続する · Blood Download Manager</title>
+<style>
+:root{font:17px/1.55 "Segoe UI",system-ui,sans-serif;--ink:#14243a;--dim:#455970;--line:#d7dfeb;--blue:#1659ab;--paper:#fff;--tint:#f1f5fb}
+@media(prefers-color-scheme:dark){:root{--ink:#ebf1fa;--dim:#adbed4;--line:#33445c;--blue:#8dc2ff;--paper:#111821;--tint:#1b2737}}
+*{box-sizing:border-box}
+body{color:var(--ink);background:var(--paper);margin:auto;padding:0 clamp(18px,5vw,54px) 56px;max-width:1050px}
+header,nav,aside,.pair{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+header{font-weight:650;padding:1.1rem 0;border-bottom:1px solid var(--line);justify-content:space-between}
+nav{font-size:.94rem;gap:1.25rem}a{color:var(--blue);text-underline-offset:4px}
+h1,h2,h3{font-weight:650;letter-spacing:-.025em;line-height:1.18}h1{font-size:clamp(2.05rem,5vw,2.85rem);margin:1em 0 .25em}
+h2{font-size:1.65rem;margin:0 0 .7em}h2 span{font-variant-numeric:tabular-nums;color:var(--blue);padding-inline-end:.5em}h3{font-size:1.24rem;margin:0 0 .65em}
+section{padding:2.15rem 0;border-bottom:1px solid var(--line)}
+p{margin:.6em 0;max-width:78ch}li{padding-inline-start:.3em;margin:.4em 0}ol{padding-inline-start:1.4rem}
+code{font: .91em/1.65 Consolas,monospace;padding:.12em .28em;border-radius:4px;background:var(--tint);overflow-wrap:anywhere;user-select:all}
+figure{margin:1.2rem 0 0;min-width:0}img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
+figcaption,.dim,footer{color:var(--dim);font-size:.92rem;margin:.6rem 0}
+.pair{gap:1.6rem;align-items:flex-start}.pair>*{margin:0;flex:1 1 280px}.pair .small{flex:0 1 356px}
+.pair.setup{margin-top:1.4rem}.setup figure:first-child{flex:1 1 180px}.setup figure:not(:first-child){flex:1.55 1 285px}
+aside{padding:.85rem 1rem;background:var(--tint);border-inline-start:3px solid var(--blue);display:block;margin:1rem 0 0}
+footer{padding-top:1.2rem}summary{font-weight:650;cursor:pointer}details{margin:1em 0}
+body{overflow-wrap:anywhere}code{unicode-bidi:isolate;direction:ltr}
+.languages{margin:.8rem 0 0;color:var(--dim);font-size:.92rem}.languages div{display:flex;flex-wrap:wrap;gap:.35rem 1.3rem;padding:.55rem 0}
+[dir=rtl] h1,[dir=rtl] h2{letter-spacing:normal;line-height:1.5}
+@media print{nav,.languages{display:none}section,figure{break-inside:avoid}body{font-size:11pt}img{max-height:300px;object-fit:contain}}
+</style>
+</head>
+<body>
+<header><bdi>Blood Download Manager</bdi><nav aria-label="ブラウザーを Blood に接続する"><a href="#setup">セットアップ</a><a href="#chrome">Chrome</a><a href="#firefox">Firefox</a><a href="#check">ダウンロードの確認</a></nav></header>
+<details class="languages"><summary>言語 · 日本語</summary><div><a dir="auto" lang="en" hreflang="en" href="browser-install.html">English</a><a dir="auto" lang="es" hreflang="es" href="browser-install-es.html">Español</a><a dir="auto" lang="fr" hreflang="fr" href="browser-install-fr.html">Français</a><a dir="auto" lang="de" hreflang="de" href="browser-install-de.html">Deutsch</a><a dir="auto" lang="pt-BR" hreflang="pt-BR" href="browser-install-pt-BR.html">Português (Brasil)</a><bdi lang="ja" aria-current="page">日本語</bdi><a dir="auto" lang="ko" hreflang="ko" href="browser-install-ko.html">한국어</a><a dir="auto" lang="zh-CN" hreflang="zh-CN" href="browser-install-zh-CN.html">简体中文</a><a dir="auto" lang="ru" hreflang="ru" href="browser-install-ru.html">Русский</a><a dir="auto" lang="tr" hreflang="tr" href="browser-install-tr.html">Türkçe</a><a dir="auto" lang="id" hreflang="id" href="browser-install-id.html">Bahasa Indonesia</a><a dir="auto" lang="ar" hreflang="ar" href="browser-install-ar.html">العربية</a></div></details>
+<main>
+<h1>ブラウザーを Blood に接続する</h1>
+<p class="dim"><bdi>Windows 64-bit</bdi> · 選択したブラウザーと Blood を連携します。拡張機能は手動で追加してください。手順はガイドをご覧ください。</p>
+<section id="setup">
+<h2><span>1</span> ブラウザーとの連携</h2>
+<p>インストーラーで言語を選び、Chrome、Firefox、または両方にチェックを入れて「インストール」を選びます。Blood だけを使う場合はどちらも選びません。</p><p>ポータブル版をすでに使用中の場合は、「はい」でインストール版に切り替え、「いいえ」で現在の接続を維持します。</p>
+<div class="pair setup">
+<figure><img src="setup-language.png" alt="Blood · 言語"><figcaption>表示 → 言語</figcaption></figure>
+<figure><img src="setup-layout.png" alt="レイアウトを選択 · クラシック / モダン"><figcaption>ニュートラル · 猫、血の描写なし / ブラッド · 血のしずくのマスコット · 後から「表示」メニューで変更できます。</figcaption></figure>
+<figure><img src="setup-browsers.png" alt="ブラウザーとの連携 · Chrome, Firefox"><figcaption>連携するブラウザーを選んでください。選択は任意です。</figcaption></figure>
+</div>
+<aside>ポータブル版の ZIP を常用するフォルダーに展開します。Blood の「<strong><bdi>ヘルプ</bdi></strong>」メニューからブラウザーを選び、拡張機能のフォルダーを確認します。<br><strong>ヘルプ → Chrome に接続</strong><br><strong>ヘルプ → Firefox に接続</strong></aside>
+</section>
+<section id="chrome">
+<h2><span>2</span> Chrome</h2>
+<p><kbd dir="ltr">Ctrl + L</kbd> → <code>chrome://extensions</code> → <kbd>Enter</kbd></p>
+<p>「デベロッパー モード」をオンにして「パッケージ化されていない拡張機能を読み込む」を選び、<strong><bdi>chrome</bdi></strong> フォルダー全体を指定します。</p><p><code>%LOCALAPPDATA%\Programs\Blood Download Manager\chrome</code></p>
+<figure><img src="chrome-install.png" alt="「デベロッパー モード」をオンにして「パッケージ化されていない拡張機能を読み込む」を選び、chrome フォルダー全体を指定します。"></figure>
+</section>
+<section id="firefox">
+<h2><span>2</span> Firefox</h2>
+<p><kbd dir="ltr">Ctrl + L</kbd> → <code>about:debugging#/runtime/this-firefox</code> → <kbd>Enter</kbd></p>
+<p>「一時的なアドオンを読み込む」を選び、Firefox フォルダーの <strong><bdi>manifest.json</bdi></strong> を開きます。</p><p><code>%LOCALAPPDATA%\Programs\Blood Download Manager\firefox\manifest.json</code></p>
+<aside>このベータ版は未署名です。Firefox を再起動したら、もう一度読み込んでください。 <a href="https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/">Mozilla</a></aside>
+<figure><img src="firefox-install.png" alt="「一時的なアドオンを読み込む」を選び、Firefox フォルダーの manifest.json を開きます。"></figure>
+</section>
+<section id="check">
+<h2><span>3</span> ダウンロードの確認</h2>
+<div class="pair">
+<div><p>ブラウザーの拡張機能メニューで Blood を開き、「<strong><bdi>デスクトップアプリに接続済み</bdi></strong>」を確認して「<strong><bdi>ダウンロードを Blood に送る</bdi></strong>」をオンにします。</p><p><strong>動画のダウンロードを取り込む</strong> · 動画の取り込みは初期状態でオフです。動画ファイルへの直接リンクに対応します。ストリーミング用の再生リストや暗号化された動画は対象外です。 動画ファイルを含め、直接再生する動画の右クリックメニューに「Blood で動画をダウンロード」を追加します。</p>
+<p><strong>ダウンロードの除外設定</strong> · 自動ダウンロードから除外するサイト、サブドメイン、拡張子をカンマ区切りで入力してください。</p></div>
+<figure class="small"><img src="firefox-popup.png" alt="デスクトップアプリに接続済み · 動画のダウンロードを取り込む"></figure>
+</div>
+</section>
+<section>
+<h2><span>4</span> ダウンロード</h2>
+<p>ファイルのリンクをクリックします。初回は表示スタイルを選びます。保存先を選択し、「<strong><bdi>ダウンロード開始</bdi></strong>」をクリックします。</p><p>「<strong><bdi>Blood を終了するまでこのフォルダーを使用</bdi></strong>」を選択すると、次回から自動で開始します。選択しない場合は毎回保存先を確認します。Blood を終了すると設定はリセットされます。</p>
+<figure><img src="browser-folder.png" alt="ファイルの保存先は？ · Blood を終了するまでこのフォルダーを使用"></figure>
+</section>
+<section>
+<h2>ヘルプ</h2>
+<p>接続できない場合は対象のブラウザーを選んで再インストールするか、ポータブル版を再接続します。除外設定を確認し、公開ファイルの直接リンクで試してください。 Blood で保存先を選択します。プライベートなダウンロードやログインが必要なファイルはブラウザーで処理します。</p>
+<p>拡張機能を削除し、インストーラーで対象ブラウザーのチェックを外します。ポータブル版を移動する前に、該当するコマンドを実行してください。</p>
+<p><code>BloodDM.exe --disconnect-chrome</code><br><code>BloodDM.exe --disconnect-firefox</code></p>
+</section>
+</main>
+<footer>Blood Download Manager · 日本語</footer>
+</body>
+</html>

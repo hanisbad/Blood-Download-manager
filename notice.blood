@@ -1,0 +1,152 @@
+namespace blooddm
+
+// A decision never blocks the message pump. It is tied to the original
+// download ID even when the transfer completes or the queue is reordered.
+priv fn notice_kind(w: u64) -> u64 needs { Win } {
+    Win.prop(w,wide("Notice"))
+}
+
+priv fn create_notice(v: View) needs { Win } {
+    add_text(v,380,"",2,0)
+    add_button(v,381,"OK")
+    add_button(v,382,"Cancel")
+    add_text(v,383,"",0,0)
+    for id in 380..384 { show(v.w,id.to_i32(),false) }
+}
+
+priv fn notice_frame(w: u64) -> Rect needs { Win } {
+    let r = client(w)
+    let width = std.num.min(px(541),r.right-px(40))
+    let height = std.num.min(px(270),r.bottom-px(54))
+    box((r.right-width)/2,(r.bottom-height)/2,width,height)
+}
+
+priv fn place_notice(w: u64) needs { Win } {
+    let frame = notice_frame(w)
+    let x = frame.left+px(24)
+    let width = frame.right-frame.left-px(48)
+    let bottom = frame.bottom-px(60)
+    place(w,380,x,frame.top+px(16),width,px(40))
+    place(w,383,x,frame.top+px(63),width,bottom-frame.top-px(77))
+    place(w,381,frame.right-px(176),bottom,px(152),px(39))
+    place(w,382,frame.right-px(305),bottom,px(117),px(39))
+    for id in 380..384 { show(w,id.to_i32(),id != 382 || notice_kind(w) != 1) }
+    Win.invalidate(w,0,1)
+}
+
+priv fn notice(w: u64, kind: u64, target: u64, title: str, info: str, action: str) needs { Win } {
+    if notice_kind(w) == 0 { let _ = Win.set_prop(w,wide("PriorFocus"),Win.focused()) }
+    let _ = Win.set_prop(w,wide("Notice"),kind)
+    let _ = Win.set_prop(w,wide("DecisionFor"),target)
+    for i in 100..376 {
+        let id = i.to_i32()
+        if id >= 165 && id <= 167 { continue }
+        if Win.ctrl(w,id) != 0 { show(w,id,false) }
+    }
+    label(w,380,title)
+    label(w,383,info)
+    label(w,381,action)
+    place_notice(w)
+    Win.focus(Win.ctrl(w,if kind == 1 { 381 } else { 382 }))
+}
+
+priv fn inform(w: u64, title: str, info: str) needs { Win } {
+    notice(w,1,0,title,info,"OK")
+}
+
+priv fn dismiss_notice(v: View) needs { Win } {
+    let w = v.w
+    if Win.remove_prop(w,wide("Notice")) == 0 { return }
+    let _ = Win.remove_prop(w,wide("DecisionFor"))
+    let prior = Win.remove_prop(w,wide("PriorFocus"))
+    for i in 380..384 { show(w,i.to_i32(),false) }
+    layout(v)
+    if prior != 0 && Win.visible(prior) != 0 { Win.focus(prior) }
+    else if v.prompt != 0 { raise_save(w) }
+    else { Win.focus(Win.ctrl(w,121)) }
+}
+
+priv fn paint_notice(w: u64, dc: u64) needs { Win, Gdi } {
+    let p = palette(w)
+    let r = notice_frame(w)
+    fill(dc,client(w),p.soft)
+    fill(dc,r,p.edge)
+    fill(dc,box(r.left+1,r.top+1,r.right-r.left-2,r.bottom-r.top-2),p.bg)
+    fill(dc,box(r.left+px(24),r.bottom-px(76),r.right-r.left-px(48),1),p.line)
+}
+
+priv fn notice_item(w: u64, dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let r = client(item.window)
+    let font = Win.send(item.window,49,0,0)
+    let name = caption(item.window)
+    if item.id == 380 { draw_text(dc,font,r,name,p.ink,0) }
+    else if item.id == 383 {
+        let old = Gdi.select(dc,font)
+        Gdi.mode(dc,1)
+        Gdi.color(dc,p.ink)
+        let _ = Gdi.draw(dc,wide(name),-1,mut r,0x8810)
+        let _ = Gdi.select(dc,old)
+    } else {
+        let hot = Win.prop(item.window,wide("Hot")) != 0 || item.state & 1 != 0
+        let primary = item.id == 381
+        let destructive = primary && notice_kind(w) >= 2 && notice_kind(w) <= 4
+        let bg = if destructive && Win.number(w,-21) == 0 {
+            if hot { 0x393ac8 } else { 0x3131ac }
+        } else if primary { if hot { p.press } else { p.accent } }
+            else if hot { p.hover } else { p.soft }
+        round_box(dc,r,px(if desktop(w) { 2 } else { 7 }),bg,if primary { bg } else { p.edge })
+        draw_text(dc,font,r,name,if primary { p.white }
+            else if !desktop(w) && blood_desk(w) { action_ink(w,p,hot) } else { p.ink },1)
+        if item.state & 16 != 0 { Gdi.focus(dc,box(3,3,r.right-6,r.bottom-6)) }
+    }
+}
+
+priv fn missing_record(job: Job) -> bool needs { Disk, Bridge } {
+    if job.state != "Finished" || !directory(job.folder) { return false }
+    let path = local_path(job.folder,job.name)
+    if Disk.attributes(wide(path)) != std.u32.MAX { return false }
+    // Only confirmed file-not-found, never an inaccessible directory.
+    Bridge.error() == 2
+}
+
+priv fn decide(mut a: App, accept: bool, m: Meter) needs { Win, Shell, Disk, Registry, Bridge, std.sys.Env, std.sys.Fs } {
+    let w = a.view.w
+    let kind = notice_kind(w)
+    let target = Win.prop(w,wide("DecisionFor"))
+    dismiss_notice(a.view)
+    if !accept || kind < 2 { return }
+    if kind == 2 {
+        for i in 0..a.lib.jobs.len() {
+            if a.lib.jobs[i].id != target { continue }
+            if target == a.active {
+                a.removing = true
+                pause(mut a.lib.jobs[i],m)
+            } else { remove(mut a.lib,i) }
+            break
+        }
+    } else if kind == 3 || kind == 4 {
+        let i = std.num.min(target,a.lib.jobs.len())
+        while i > 0 {
+            i -= 1
+            if a.lib.jobs[i].state != "Finished" { continue }
+            if kind == 3 || missing_record(a.lib.jobs[i]) { remove(mut a.lib,i) }
+        }
+    } else if kind == 5 {
+        let firefox = target == 1
+        if !register_host(true,firefox) {
+            inform(w,if firefox { "Could not connect Firefox" } else { "Could not connect Chrome" },
+                "Keep the extension folder beside BloodDM.exe. If another installation is connected, disconnect it first.")
+        } else {
+            let folder = extension_folder(firefox)
+            if firefox {
+                notice(w,6,1,"Finish in Firefox","${tr(w,"Open about:debugging and choose This Firefox. Select Load Temporary Add-on and open manifest.json in this folder. Repeat after restarting Firefox.")}\n\n$folder","Show folder")
+            } else {
+                notice(w,6,0,"Finish in Chrome","${tr(w,"Open chrome://extensions and turn on Developer mode. Select Load unpacked and choose this folder.")}\n\n$folder","Show folder")
+            }
+        }
+        return
+    } else if kind == 6 { view_folder(w,extension_folder(target == 1))
+        return }
+    Win.focus(Win.ctrl(w,121))
+    persist(mut a)
+}

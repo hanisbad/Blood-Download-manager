@@ -1,0 +1,181 @@
+namespace blooddm
+
+priv fn desk_file(name: str) -> u64 {
+    if std.text.ascii_lower_str(name).ends_with(".torrent") { return 41 }
+    match file_icon(name) {
+        7 => 42, 6 => 43, 8 => 44, 5 => 45, 16 => 46, 13 => 47, _ => 36
+    }
+}
+
+priv fn desk_state(state: str) -> u64 {
+    match state {
+        "Finished" => 48, "Downloading" => 49, "Paused" | "Pausing" => 50, "Failed" => 51, _ => 52
+    }
+}
+
+priv fn desk_grid(dc: u64, edges: Vec<i32>, offset: i32, top: i32, bottom: i32, line: u32) needs { Gdi } {
+    for i in 1..edges.len() {
+        fill(dc,box(edges[i]-offset,top,1,bottom-top),line)
+    }
+}
+
+// The owner-drawn rows are opaque. Erasing under them exposes a blank queue
+// between WM_ERASEBKGND and WM_DRAWITEM. Clear only the space below them.
+priv fn list_background(list: u64, dc: u64) needs { Win, Gdi } {
+    let w = Win.parent(list)
+    let r = client(list)
+    let height = Win.send(list,0x1a1,0,0)
+    if height == 0 || height > 0xffff { return }
+    let h = height.to_i32()
+    let count = Win.send(list,0x18b,0,0)
+    let first = Win.send(list,0x18e,0,0)
+    let visible = count-std.num.min(count,first)
+    if visible > (r.bottom/h).to_u64() { return }
+    let y = visible.to_i32()*h
+    if y >= r.bottom { return }
+    let p = palette(w)
+    let tail = box(0,y,r.right,r.bottom-y)
+    if !desktop(w) { fill(dc,tail,p.bg)
+        return }
+    let edges = desk_cols(w,r.right)
+    let offset = scroll_x(w,edges,r.right)
+    // The live resize already buffers the entire window. Avoid a second
+    // monitor-sized bitmap for the empty portion of the list.
+    if compositing(w) { empty_grid(dc,tail,edges,offset,h,p) }
+    else { buffered_paint(dc,tail) { surface => empty_grid(surface,tail,edges,offset,h,p) } }
+}
+
+priv fn empty_grid(dc: u64, tail: Rect, edges: Vec<i32>, offset: i32, h: i32, p: Palette) needs { Gdi } {
+    fill(dc,tail,p.bg)
+    desk_grid(dc,edges,offset,tail.top,tail.bottom,p.line)
+    let line = tail.top+h-1
+    while line < tail.bottom {
+        fill(dc,box(0,line,tail.right,1),p.line)
+        line += h
+    }
+}
+
+priv fn desk_line_item(w: u64, dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let width = item.right-item.left
+    let height = item.bottom-item.top
+    let edges = desk_cols(w,width)
+    let offset = scroll_x(w,edges,width)
+    let font = desk_body(w)
+    let data = list_text(item.window,item.item.to_u64()).split("\t")
+    if data.len() < 7 { return }
+    let selected_row = item.state & 1 != 0
+    let contrast = Win.number(w,-21) != 0
+    let light = Win.prop(w,wide("Light")) != 0
+    if selected_row || Win.prop(item.window,wide("Hot")) == item.item.to_u64()+1 {
+        let bg = if selected_row { if contrast { p.accent } else { p.tint } } else { p.hover }
+        fill(dc,box(0,0,width,height),bg)
+    }
+    for i in 0..edges.len()-1 {
+        let x = edges[i]-offset
+        let end = edges[i+1]-offset
+        if end <= 0 || x >= width { continue }
+        let start = x+px(8)
+        let text = ""
+        if i == 0 {
+            let tag = box(x+px(7),(height-px(21))/2,px(43),px(21))
+            let source = if data.len() > 11 && data[11] == "BT" { "BT" } else { "Web" }
+            let blood = blood_desk(w)
+            let tag_bg = if contrast { p.accent } else if blood && source == "Web" { if light { 0xe7f3d9 } else { 0x393e19 } }
+                else if source == "BT" { 0x894628 } else { 0x437334 }
+            let tag_ink = if blood && source == "Web" { if light { 0x495303 } else { 0xc9f694 } } else { p.white }
+            round_box(dc,tag,px(8),tag_bg,tag_bg)
+            desk_text(dc,font,tag,source,tag_ink,1)
+            // A site identifies the source. Keep the file type visible even
+            // when the extension supplies an icon or the column is narrowed.
+            if item.data != 0 && blood && Win.prop(w,wide("Icons")) != 0 && end-x >= px(75) {
+                let size = std.num.min(px(16),height-1)
+                Gdi.icon(dc,x+px(54),(height-1-size)/2,item.data,size,size,0,0,3)
+            }
+        } else if i == 1 {
+            if Win.prop(w,wide("Icons")) != 0 {
+                let size = std.num.min(px(18),height-1)
+                let y = (height-1-size)/2
+                if !contrast && file_icon(data[0]) != 4 {
+                    file_art(dc,w,data[0],x+px(6),y,size,!blood_desk(w))
+                } else { desk_art(dc,w,desk_file(data[0]),x+px(6),y,size) }
+                start = x+px(29)
+            }
+            text = data[0].clone()
+        } else if i == 2 && data[6] == "Queued" { text = "1" }
+        else if i == 3 { text = data[1].clone() }
+        else if i == 4 {
+            desk_art(dc,w,desk_state(data[6]),x+px(7),(height-px(19))/2,px(18))
+            start = x+px(29)
+            text = tr(w,data[2])
+            if data[6] == "Downloading" && !contrast {
+                let done = std.num.min(1000u64,std.num.parse_u64(data[5]) ?? 0)
+                let progress = ((end-x-2)*done.to_i32())/1000
+                fill(dc,box(x+1,height-3,progress,2),if blood_desk(w) { p.alert } else if light { p.accent } else { 0xf5c763 })
+            }
+        } else if i == 5 { text = data[3].clone() }
+        else if i == 6 { text = data[4].clone() }
+        else if (i == 7 || i == 8) && i+5 < data.len() { text = data[i+5].clone() }
+        else if i >= 9 && i-2 < data.len() { text = if i >= 11 { tr(w,data[i-2]) } else { data[i-2].clone() } }
+        let color = if selected_row && contrast { p.white } else if i == 4 && data[6] == "Failed" { p.alert } else { p.ink }
+        desk_text(dc,if i == 1 { desk_font(w) } else { font },box(start,0,end-start-px(3),height-1),text,color,0)
+    }
+    desk_grid(dc,edges,offset,0,height,p.line)
+    fill(dc,box(0,height-1,width,1),p.line)
+    if row_focused(item) { desk_focus(dc,w,box(0,0,width,height),p) }
+}
+
+priv fn has_filter(i: u64) -> bool {
+    i < 8 && i != 2 || i == 10 || i == 11
+}
+
+priv fn desk_heading(w: u64, dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let r = client(item.window)
+    let width = desk_width(w)
+    let edges = desk_cols(w,width)
+    let offset = scroll_x(w,edges,width)
+    let font = desk_font(w)
+    let sort = Win.number(item.window,-21)
+    let filter_ink = blend(p.edge,p.sub,32)
+    fill(dc,r,p.soft)
+    for i in 0..edges.len()-1 {
+        let x = edges[i]-offset
+        let end = edges[i+1]-offset
+        if end <= 0 || x >= width { continue }
+        let filter = has_filter(i)
+        let pad = px(if filter { 20 } else { 1 })
+        desk_text(dc,font,box(x+px(8),0,end-x-px(8)-pad,r.bottom),tr(w,header_name(i)),p.ink,0)
+        if sort/2 != 0 && sort/2 == desk_sort(i) {
+            desk_glyph(dc,box(end-px(21),0,px(17),r.bottom),if sort & 1 != 0 { 0xe70d } else { 0xe70e },8,p.alert)
+        } else if filter {
+            let mid = end-px(13)
+            let y = (r.bottom-px(13))/2
+            let d = px(6)
+            for k in 0..d.to_u64() {
+                let spread = d-k.to_i32()
+                fill(dc,box(mid-spread,y+k.to_i32(),spread*2,1),filter_ink)
+            }
+            fill(dc,box(mid-px(1),y+d,px(2),px(7)),filter_ink)
+        }
+    }
+    desk_grid(dc,edges,offset,0,r.bottom,p.line)
+    fill(dc,box(0,r.bottom-1,r.right,1),p.edge)
+}
+
+priv fn desk_thumb(width: i32, extent: i32, offset: i32) -> Rect needs { Win } {
+    let margin = px(22)
+    let space = std.num.max(1,width-2*margin)
+    let size = std.num.max(px(24),space*width/std.num.max(1,extent))
+    let x = margin+(space-size)*offset/std.num.max(1,extent-width)
+    box(x,px(8),size,px(6))
+}
+
+priv fn desk_scroll(w: u64, dc: u64, item: DrawItem, p: Palette, hot: bool) needs { Win, Gdi } {
+    let r = client(item.window)
+    let width = desk_width(w)
+    let edges = desk_cols(w,width)
+    let offset = scroll_x(w,edges,width)
+    fill(dc,r,p.soft)
+    if edges[edges.len()-1] > width {
+        fill(dc,desk_thumb(width,edges[edges.len()-1],offset),if hot { p.ink } else { p.sub })
+    }
+}

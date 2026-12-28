@@ -1,0 +1,291 @@
+namespace blooddm
+
+// The Win32 boundary. The window procedure is a Blood callback on the UI
+// thread. It posts semantic events to the loop so no pointers to a movable
+// Blood object have to live inside a native window.
+@repr(C)
+@derive(Copy)
+priv struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@repr(C)
+priv struct WindowClass {
+    style: u32 = 3
+    callback: u64
+    class_extra: i32 = 0
+    window_extra: i32 = 0
+    instance: u64
+    icon: u64
+    cursor: u64
+    background: u64
+    menu: u64 = 0
+    name: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Message {
+    window: u64 = 0
+    code: u32 = 0
+    a: u64 = 0
+    b: u64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    reserved: u32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct DrawItem {
+    kind: u32
+    id: u32
+    item: u32
+    action: u32
+    state: u32
+    window: u64
+    dc: u64
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+    data: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Browser {
+    owner: u64
+    root: u64 = 0
+    display: u64 = 0
+    title: u64
+    flags: u32 = 81
+    callback: u64 = 0
+    param: u64 = 0
+    icon: i32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct MouseLeave {
+    size: u32 = 24
+    flags: u32 = 2
+    window: u64
+    delay: u32 = 0
+}
+
+priv extern service Win {
+    fn window_region(w: u64, shape: u64, repaint: i32) -> i32 = "SetWindowRgn"
+    fn rgba_icon(instance: u64, width: i32, height: i32, planes: u8, depth: u8, @ptr mask: [u8], @ptr pixels: [u8]) -> u64 = "CreateIcon"
+    fn theme(w: u64, @ptr app: [u16], list: u64) -> i32 = "SetWindowTheme"
+    fn begin_paint(w: u64, @ptr mut info: [u64]) -> u64 = "BeginPaint"
+    fn end_paint(w: u64, @ptr info: [u64]) = "EndPaint"
+    fn init_paint() -> i32 = "BufferedPaintInit"
+    fn uninit_paint() -> i32 = "BufferedPaintUnInit"
+    fn begin_buffer(dc: u64, area: Rect, format: u32, options: u64, mut surface: Word) -> u64 = "BeginBufferedPaint"
+    fn end_buffer(buffer: u64, commit: i32) -> i32 = "EndBufferedPaint"
+    fn chime(kind: u32) = "MessageBeep"
+    fn watch_mouse(event: MouseLeave) -> i32 = "TrackMouseEvent"
+    @c_symbol("bdm_window")
+    fn callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    @c_symbol("bdm_save")
+    fn save_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
+    @c_symbol("bdm_edit")
+    fn edit_callback() -> std.ffi.CFn<fn(u64, u32, u64, u64, u64, u64) -> u64>
+    fn subclass(w: u64, proc: u64, id: u64, ref_data: u64) -> i32 = "SetWindowSubclass"
+    fn def_sub(w: u64, msg: u32, a: u64, b: u64) -> u64 = "DefSubclassProc"
+    fn dc(w: u64) -> u64 = "GetDC"
+    fn release_dc(w: u64, dc: u64) = "ReleaseDC"
+    fn make_menu() -> u64 = "CreateMenu"
+    fn popup() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, code: u64, @ptr text: [u16]) = "AppendMenuW"
+    fn menu(w: u64, menu: u64) = "SetMenu"
+    fn get_menu(w: u64) -> u64 = "GetMenu"
+    fn checked(menu: u64, id: u32, flags: u32) = "CheckMenuItem"
+    fn allocate(flags: u32, len: u64) -> u64 = "GlobalAlloc"
+    fn free_data(memory: u64) -> u64 = "GlobalFree"
+    fn empty_clip() -> i32 = "EmptyClipboard"
+    fn set_clip(kind: u32, data: u64) -> u64 = "SetClipboardData"
+    fn put_text(target: u64, @ptr data: [u16]) -> u64 = "lstrcpyW"
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor"
+    fn read_clip(w: u64) -> i32 = "OpenClipboard"
+    fn close_clip() = "CloseClipboard"
+    fn clip(format: u32) -> u64 = "GetClipboardData"
+    fn lock(data: u64) -> u64 = "GlobalLock"
+    fn unlock(data: u64) = "GlobalUnlock"
+    fn parent(w: u64) -> u64 = "GetParent"
+    fn def(w: u64, msg: u32, a: u64, b: u64) -> u64 = "DefWindowProcW"
+    fn register(cls: WindowClass) -> u16 = "RegisterClassW"
+    fn create(ex: u32, @ptr cls: [u16], @ptr text: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, id: u64, module: u64, extra: u64) -> u64 = "CreateWindowExW"
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn icon_png(@ptr png: [u8], n: u32, icon: i32, version: u32, width: i32, height: i32, flags: u32) -> u64 = "CreateIconFromResourceEx"
+    fn free_icon(icon: u64) = "DestroyIcon"
+    fn set_prop(w: u64, @ptr key: [u16], value: u64) -> i32 = "SetPropW"
+    fn prop(w: u64, @ptr key: [u16]) -> u64 = "GetPropW"
+    fn remove_prop(w: u64, @ptr key: [u16]) -> u64 = "RemovePropW"
+    fn minimized(w: u64) -> i32 = "IsIconic"
+    fn capture(w: u64) = "SetCapture"
+    fn release_mouse() = "ReleaseCapture"
+    fn icon(instance: u64, resource: u64) -> u64 = "LoadIconW"
+    fn image(instance: u64, resource: u64, kind: u32, width: i32, height: i32, flags: u32) -> u64 = "LoadImageW"
+    fn cursor(instance: u64, resource: u64) -> u64 = "LoadCursorW"
+    fn pointer(@ptr mut buffer: [u16], @ptr text: [u16]) -> u64 = "lstrcpyW"
+    fn dwm(w: u64, kind: u32, value: Count, size: u32) -> i32 = "DwmSetWindowAttribute"
+    fn bounds(w: u64, mut r: Rect) = "GetWindowRect"
+    fn zoom(w: u64) -> i32 = "IsZoomed"
+    fn submenu(menu: u64, i: i32) -> u64 = "GetSubMenu"
+    fn track(menu: u64, flags: u32, x: i32, y: i32, w: u64, info: u64) -> u32 = "TrackPopupMenuEx"
+    fn free_menu(menu: u64) = "DestroyMenu"
+    fn monitor(w: u64, how: u32) -> u64 = "MonitorFromWindow"
+    fn rect_monitor(r: Rect, how: u32) -> u64 = "MonitorFromRect"
+    fn monitor_info(monitor: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW"
+    fn aware() -> i32 = "SetProcessDPIAware"
+    fn per_monitor(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn window_dpi(w: u64) -> i32 = "GetDpiForWindow"
+    fn dpi() -> i32 = "bdm_dpi"
+    fn set_dpi(value: i32) = "bdm_set_dpi"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn next(mut msg: Message, w: u64, lo: u32, hi: u32) -> i32 = "GetMessageW"
+    fn peek(mut msg: Message, w: u64, lo: u32, hi: u32, flags: u32) -> i32 = "PeekMessageW"
+    fn translate(msg: Message) = "TranslateMessage"
+    fn dispatch(msg: Message) = "DispatchMessageW"
+    fn post(w: u64, msg: u32, a: u64, b: u64) = "PostMessageW"
+    fn send(w: u64, msg: u32, a: u64, b: u64) -> u64 = "SendMessageW"
+    fn show(w: u64, action: i32) = "ShowWindow"
+    fn visible(w: u64) -> i32 = "IsWindowVisible"
+    fn destroy(w: u64) = "DestroyWindow"
+    fn update(w: u64) = "UpdateWindow"
+    fn focus(w: u64) = "SetFocus"
+    fn focused() -> u64 = "GetFocus"
+    fn enable(w: u64, yes: i32) = "EnableWindow"
+    fn key(code: i32) -> i16 = "GetKeyState"
+    fn tab(w: u64, current: u64, back: i32) -> u64 = "GetNextDlgTabItem"
+    fn timer(w: u64, key: u64, ms: u32, callback: u64) -> u64 = "SetTimer"
+    fn stop_timer(w: u64, key: u64) = "KillTimer"
+    fn ctrl(w: u64, id: i32) -> u64 = "GetDlgItem"
+    fn id(w: u64) -> i32 = "GetDlgCtrlID"
+    fn place(w: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) = "SetWindowPos"
+    fn begin_layout(count: i32) -> u64 = "BeginDeferWindowPos"
+    fn move_child(batch: u64, w: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> u64 = "DeferWindowPos"
+    fn end_layout(batch: u64) -> i32 = "EndDeferWindowPos"
+    fn client(w: u64, mut rect: Rect) = "GetClientRect"
+    fn redraw(w: u64, area: Rect, region_handle: u64, flags: u32) -> i32 = "RedrawWindow"
+    fn invalidate(w: u64, rect: u64, erase: i32) = "InvalidateRect"
+    fn set_number(w: u64, key: i32, value: u64) = "SetWindowLongPtrW"
+    fn number(w: u64, key: i32) -> u64 = "GetWindowLongPtrW"
+    fn set_text(w: u64, @ptr text: [u16]) = "SetWindowTextW"
+    fn text_length(w: u64) -> i32 = "GetWindowTextLengthW"
+    fn text(w: u64, @ptr mut buffer: [u16], len: i32) -> i32 = "GetWindowTextW"
+    fn high_contrast(kind: u32, size: u32, @ptr mut info: [u32], flags: u32) -> i32 = "SystemParametersInfoW"
+    fn find(@ptr cls: [u16], title: u64) -> u64 = "FindWindowW"
+    fn activate(w: u64) = "SetForegroundWindow"
+    fn foreground() -> u64 = "GetForegroundWindow"
+}
+
+priv extern service Shell {
+    fn file_dialog(mut options: OpenFile) -> i32 = "GetOpenFileNameW"
+    fn init(ptr: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn shutdown() = "CoUninitialize"
+    fn known(@ptr guid: [u32], flags: u32, token: u64, @ptr mut out: [u64]) -> i32 = "SHGetKnownFolderPath"
+    fn copy(@ptr mut buffer: [u16], text: u64, max: i32) -> u64 = "lstrcpynW"
+    fn free(ptr: u64) = "CoTaskMemFree"
+    fn browse(mut info: Browser) -> u64 = "SHBrowseForFolderW"
+    fn path(item: u64, @ptr mut path: [u16]) -> i32 = "SHGetPathFromIDListW"
+    fn item(@ptr path: [u16]) -> u64 = "ILCreateFromPathW"
+    fn changed(event: u32, flags: u32, @ptr path: [u16], other: u64) = "SHChangeNotify"
+    fn reveal(item: u64, count: u32, selection: u64, flags: u32) -> i32 = "SHOpenFolderAndSelectItems"
+    fn open(w: u64, verb: u64, @ptr path: [u16], params: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+}
+
+priv fn keep<T>(_x: T) {}
+
+priv fn address(mut store: Vec<u16>, text: str) -> u64 needs { Win } {
+    let input = wide(text)
+    store = Vec.filled<u16>(input.len(), 0)
+    Win.pointer(mut store.items.slice_mut(0, input.len()), input)
+}
+
+priv fn from_nul(data: Vec<u16>) -> str {
+    let n: u64 = 0
+    while n < data.len() && data[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_lossy(data[0..n])
+}
+
+priv fn downloads() -> str needs { Shell, std.sys.Env } {
+    let guid: Vec<u32> = [0x374de290, 0x4565123f, 0xc4396491, 0x7b465e92]
+    let out = Vec.filled<u64>(1, 0)
+    if Shell.known(guid, 0, 0, mut out.items.slice_mut(0, 1)) == 0 {
+        defer Shell.free(out[0])
+        let data = Vec.filled<u16>(32768, 0)
+        let _ = Shell.copy(mut data.items.slice_mut(0, 32768), out[0], 32768)
+        return from_nul(data)
+    }
+    local_path(std.sys.Env.var("USERPROFILE") ?? ".", "Downloads")
+}
+
+priv fn browse(w: u64) -> str needs { Shell, Win } {
+    let initialized = Shell.init(0, 2) >= 0
+    defer { if initialized { Shell.shutdown() } }
+    let store: Vec<u16> = []
+    let title = address(mut store, tr(w,"Choose where to save new downloads"))
+    defer keep(store)
+    let info = Browser { owner: w, title }
+    let item = Shell.browse(mut info)
+    if item == 0 { return "" }
+    defer Shell.free(item)
+    let data = Vec.filled<u16>(1024, 0)
+    if Shell.path(item, mut data.items.slice_mut(0, 1024)) == 0 { return "" }
+    from_nul(data)
+}
+
+priv fn view_folder(w: u64, folder: str) needs { Shell, Win, Disk } {
+    let attrs = Disk.attributes(wide(folder))
+    if attrs == std.u32.MAX || attrs & 16 == 0 || Shell.open(w, 0, wide(folder), 0, 0, 1) <= 32 {
+        inform(w,"Folder unavailable","Choose another folder in Options or change the save folder.")
+    }
+}
+
+priv fn reveal_file(w: u64, job: Job) needs { Shell, Win, Disk } {
+    let path = local_path(job.folder, job.name)
+    if exists(path) {
+        let item = Shell.item(wide(path))
+        if item != 0 {
+            defer Shell.free(item)
+            if Shell.reveal(item, 0, 0, 0) >= 0 { return }
+        }
+    }
+    inform(w,"File unavailable","${tr(w,"The file may have been moved or deleted.")}\n\n$path")
+}
+
+priv fn scale(n: i32) -> i32 needs { Win } {
+    (n * Win.dpi() + 48) / 96
+}
+
+priv fn client(w: u64) -> Rect needs { Win } {
+    let rect = Rect {}
+    Win.client(w, mut rect)
+    rect
+}
+
+priv fn caption(w: u64) -> str needs { Win } {
+    let len = Win.text_length(w) + 1
+    let buf = Vec.filled<u16>(len.to_u64(), 0)
+    let n = Win.text(w, mut buf.items.slice_mut(0, len.to_u64()), len)
+    std.utf16.utf16_to_utf8_lossy(buf[0..n.to_u64()])
+}
+
+priv fn label(w: u64, id: i32, s: str) needs { Win } {
+    let target = Win.ctrl(w, id)
+    let value = match id {
+        102 | 103 | 129 | 130 | 190 | 230 | 250 | 252 | 332 => s.clone()
+        _ => tr(w,s)
+    }
+    if caption(target) != value { Win.set_text(target, wide(value))
+        Win.invalidate(target, 0, 0) }
+}
+
+priv fn set_value(w: u64, value: u64) needs { Win } {
+    if Win.number(w, -21) != value {
+        Win.set_number(w, -21, value)
+        Win.invalidate(w, 0, 0)
+    }
+}

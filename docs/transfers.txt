@@ -1,0 +1,36 @@
+25166141 bytes, sha256 a59a5c85d0b7daf01cbf6a4418aa8516ccfc797732860501c3032345af27ed8f
+warm        cap 8  peak 4   0.108s  0  Finished | 25166141 bytes | 4 peak requests | 88 ms
+4 MiB/s per response
+bench       cap 1  peak 1   6.062s  0  Finished | 25166141 bytes | 1 peak requests | 6043 ms
+bench       cap 8  peak 8   0.835s  0  Finished | 25166141 bytes | 8 peak requests | 818 ms
+bench       cap 16  peak 16   0.457s  0  Finished | 25166141 bytes | 16 peak requests | 439 ms
+bench       cap 32  peak 32   0.292s  0  Finished | 25166141 bytes | 32 peak requests | 273 ms
+bench       cap 8  peak 8   0.838s  0  Finished | 25166141 bytes | 8 peak requests | 822 ms
+bench       cap 16  peak 16   0.452s  0  Finished | 25166141 bytes | 16 peak requests | 437 ms
+bench       cap 32  peak 32   0.287s  0  Finished | 25166141 bytes | 32 peak requests | 273 ms
+bench       cap 1  peak 1   6.056s  0  Finished | 25166141 bytes | 1 peak requests | 6042 ms
+bench       cap 16  peak 16   0.451s  0  Finished | 25166141 bytes | 16 peak requests | 436 ms
+bench       cap 32  peak 32   0.276s  0  Finished | 25166141 bytes | 32 peak requests | 261 ms
+bench       cap 1  peak 1   6.056s  0  Finished | 25166141 bytes | 1 peak requests | 6042 ms
+bench       cap 8  peak 8   0.832s  0  Finished | 25166141 bytes | 8 peak requests | 817 ms
+bench cap 1 median 6.0564 s, 3.96 MiB/s, 1.00x single
+bench cap 8 median 0.8352 s, 28.74 MiB/s, 7.25x single
+bench cap 16 median 0.4525 s, 53.04 MiB/s, 13.38x single
+bench cap 32 median 0.2872 s, 83.58 MiB/s, 21.09x single
+No artificial cap
+range       cap 1  peak 1   0.068s  0  Finished | 25166141 bytes | 1 peak requests | 52 ms
+range       cap 8  peak 4   0.102s  0  Finished | 25166141 bytes | 4 peak requests | 86 ms
+range       cap 16  peak 4   0.082s  0  Finished | 25166141 bytes | 4 peak requests | 65 ms
+range       cap 32  peak 4   0.082s  0  Finished | 25166141 bytes | 4 peak requests | 64 ms
+range       cap 8  peak 4   0.085s  0  Finished | 25166141 bytes | 4 peak requests | 70 ms
+range       cap 16  peak 4   0.089s  0  Finished | 25166141 bytes | 4 peak requests | 74 ms
+range       cap 32  peak 4   0.074s  0  Finished | 25166141 bytes | 4 peak requests | 59 ms
+range       cap 1  peak 1   0.148s  0  Finished | 25166141 bytes | 1 peak requests | 134 ms
+range       cap 16  peak 4   0.125s  0  Finished | 25166141 bytes | 4 peak requests | 80 ms
+range       cap 32  peak 4   0.075s  0  Finished | 25166141 bytes | 4 peak requests | 60 ms
+range       cap 1  peak 1   0.063s  0  Finished | 25166141 bytes | 1 peak requests | 49 ms
+range       cap 8  peak 4   0.087s  0  Finished | 25166141 bytes | 4 peak requests | 73 ms
+range cap 1 median 0.0680 s, 353.09 MiB/s, 1.00x single
+range cap 8 median 0.0873 s, 274.78 MiB/s, 0.78x single
+range cap 16 median 0.0894 s, 268.46 MiB/s, 0.76x single
+range cap 32 median 0.0746 s, 321.64 MiB/s, 0.91x single

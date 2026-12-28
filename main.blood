@@ -1,0 +1,56 @@
+namespace blooddm
+
+priv shareable extern service Native {
+    fn wall(mut out: Word) = "GetSystemTimeAsFileTime"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn post(w: u64, code: u32, a: u64, b: u64) = "PostMessageW"
+    fn sleep(t: u32) = "Sleep"
+}
+
+priv fn cli(args: Vec<str>) -> u8 needs { Http, Disk, Native, Events, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 3 || args[0] != "--get" {
+        let _ = std.sys.Stdio.write_out("Blood Download Manager --get URL PATH [1-32] [sha256]\n") ?? ()
+        return 2
+    }
+    let limit = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 32 }
+    if limit < 1 || limit > 32 { return 2 }
+    let checksum = if args.len() > 4 { args[4].clone() } else { "" }
+    if !checksum.is_empty() && !digest_text(std.text.ascii_lower_str(checksum)) { return 2 }
+    let full = args[2].replace("/", "\\")
+    let pieces = full.split("\\")
+    let name = pieces[pieces.len() - 1]
+    let folder = if pieces.len() == 1 { "." } else { full[0..full.len() - name.len()].clone() }
+    if name.is_empty() || endpoint(args[1]).is_none() { return 2 }
+    let job = Job { id: job_id(), url: args[1].clone(), folder, name: name.clone(), sha256: std.text.ascii_lower_str(checksum) }
+    let m = new_meter()
+    let start = std.perf.now_ns()
+    let t = Transport {}
+    defer close_transport(t)
+    let result = download(mut t, job, m, limit)
+    let elapsed = (std.perf.now_ns() - start) / 1000000
+    let _ = std.sys.Stdio.write_out("${reason(result)} | ${m.done.load(.Acquire)} bytes | ${m.peak.load(.Acquire)} peak requests | protocol ${m.protocol.load(.Acquire)} | $elapsed ms | ${m.retries.load(.Acquire)} retries | ${m.writes.load(.Acquire)} writes | ${m.disk_ns.load(.Acquire)/1000000} disk_ms | ${m.finish_ns.load(.Acquire)/1000000} final_ms\n") ?? ()
+    if result == .Complete { return 0 }
+    discard_parts(job)
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native, Disk, Http, Events, Bridge, Registry, Win, Shell, Gdi } {
+        let args = std.os.args()
+        // Firefox passes its native manifest path and the calling add-on ID.
+        let firefox = args.len() == 2 && args[1] == "blooddm@example.invalid" &&
+            std.text.ascii_lower_str(args[0]).ends_with(".json")
+        if firefox || (args.len() > 0 && args[0] == "chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/") {
+            return native_message(firefox)
+        }
+        if args.len() == 1 && (args[0] == "--connect-chrome" || args[0] == "--disconnect-chrome" ||
+            args[0] == "--connect-firefox" || args[0] == "--disconnect-firefox") {
+            return if register_host(args[0].starts_with("--connect-"),args[0].ends_with("-firefox")) { 0 } else { 1 }
+        }
+        provide { std.tasks.PoolTasks } {
+            if args.is_empty() { launch(false) }
+            else if args.len() == 1 && args[0] == "--browser-window" { launch(true) }
+            else { cli(args) }
+        }
+    }
+}

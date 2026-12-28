@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Blood download</title>
+  <defs>
+    <radialGradient id="ink" cx=".27" cy=".28" r=".82">
+      <stop stop-color="#ff5345"/><stop offset=".33" stop-color="#e41b2d"/>
+      <stop offset=".78" stop-color="#a70117"/><stop offset="1" stop-color="#57000f"/>
+    </radialGradient>
+  </defs>
+  <path fill="#a4071e" d="M14 21L3 10L15 17L12 5L22 17L25 9L38 15L52 2L48 14L61 9L53 28L63 25L55 33L59 49L51 46L43 56L34 48L20 55L14 48L3 53L9 43L1 38L11 34L2 24Z"/>
+  <path fill="url(#ink)" stroke="#da2031" stroke-width="1.6" d="M33 2Q27 11 17 19Q5 27 8 39Q10 44 16 47Q17 48 17 54Q17 60 20 57L21 49Q29 47 30 58Q32 67 34 59L35 51L39 50Q44 48 44 53L45 55Q47 56 47 48Q60 37 51 23L46 19L49 14L44 17L40 13L39 16Z"/>
+  <g fill="#ed2336">
+    <path d="M3 20L0 14L5 17ZM50 46Q57 58 52 59Q49 59 50 46ZM58 23L61 17L63 18Z"/>
+    <circle cx="19" cy="61" r="1.8"/><circle cx="5" cy="47" r="1.6"/><circle cx="9" cy="6" r="2.2"/>
+  </g>
+  <path d="M12 32Q14 25 26 17L20 24L19 24L16 30Z" fill="#ffa49a" opacity=".9"/>
+  <path d="M28 16L37 14L36 28L47 25L31 46L16 29L27 30Z" fill="#41000e" transform="translate(1 2)"/>
+  <path d="M28 15L37 14L36 28L48 25L31 46L16 29L27 30L28 23L25 22L28 21Z" fill="#fff3dd"/>
+  <path fill="#7f0011" d="M39 30L45 28L39 32L34 33ZM20 34L27 35L23 36Z"/>
+</svg>

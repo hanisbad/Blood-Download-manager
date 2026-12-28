@@ -1,0 +1,3 @@
+Warm-up 180.30 ms, 17.49 MiB resident, 6.30 MiB private
+Launch times (ms) 63.88, 117.37, 79.04, 101.09, 92.12, 76.42, 121.67, 60.03, 91.77, 100.87, 81.97
+Median 91.77 ms, p95 121.67 ms, median working set 17.46 MiB, private 6.28 MiB, exe 1079808 bytes

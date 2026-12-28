@@ -1,0 +1,137 @@
+namespace blooddm
+
+// One bounded cache per queue worker. No URLs, credentials or host history
+// are written to disk. WinHTTP owns connection, DNS and TLS session reuse.
+priv struct OriginStats {
+    key: str
+    last: u64 = 0
+    best: u64 = 0
+    lanes: u64 = 0
+    visits: u64 = 0
+    rtt: u64 = 0
+    ceiling: u64 = 32
+}
+
+priv struct Transport {
+    session: u64 = 0
+    conn: u64 = 0
+    connected: str = ""
+    origins: Vec<OriginStats> = []
+    selected: u64 = 0
+}
+
+priv fn origin_key(ep: Endpoint) -> str {
+    "${ep.secure}/${std.text.ascii_lower_str(ep.host)}/${ep.port}"
+}
+
+priv fn choose_origin(mut t: Transport, ep: Endpoint, now: u64) {
+    let key = origin_key(ep)
+    for i in 0..t.origins.len() {
+        if t.origins[i].key != key { continue }
+        if now > t.origins[i].last + 300000 { t.origins[i] = OriginStats { key: key.clone() } }
+        t.selected = i
+        return
+    }
+    if t.origins.len() == 16 { let _ = t.origins.remove(0) ?? OriginStats { key: "" } }
+    t.selected = t.origins.len()
+    t.origins.push(OriginStats { key })
+}
+
+priv fn flight_bytes(rate: u64, ms: u64, cap: u64) -> u64 {
+    std.num.min(cap, std.num.max(65536u64, std.num.min(rate, 10000000000u64) * std.num.min(ms, 5000u64) / 500))
+}
+
+priv fn learn_origin(mut info: OriginStats, now: u64, elapsed: u64, m: Meter, complete: bool) {
+    info.last = now
+    let peak = std.num.max(1u64, m.peak.load(.Acquire))
+    if m.backoff.load(.Acquire) {
+        info.ceiling = std.num.max(1u64, peak/2)
+        info.lanes = std.num.min(info.lanes, info.ceiling)
+        info.visits = 0
+        return
+    }
+    if !complete || m.limit_bps.load(.Acquire) != 0 { return }
+    let bytes = m.done.load(.Acquire)
+    let reused = m.reused.load(.Acquire)
+    if bytes < reused || bytes-reused < 524288 || elapsed == 0 { return }
+    let rate = ((bytes-reused).to_f64() * 1000.0 / elapsed.to_f64()).to_u64()
+    info.visits += 1
+    if info.visits % 3 == 0 { info.ceiling = std.num.min(32u64, info.ceiling * 2) }
+    let setup_ms = m.setup.load(.Acquire)
+    if info.rtt == 0 { info.rtt = setup_ms }
+    else { info.rtt = (info.rtt*3 + setup_ms)/4 }
+    if rate >= info.best || (rate >= info.best * 95 / 100 && peak < info.lanes) {
+        info.best = rate
+        info.lanes = peak
+    } else { info.best = info.best * 7 / 8 }
+}
+
+priv fn configure_session(session: u64, async_mode: bool) needs { Http } {
+    let _ = Http.timeouts(session, 5000, 7000, 10000, 12000)
+    // MAX_CONNS_PER_SERVER, MAX_CONNS_PER_1_0_SERVER, IPV6_FAST_FALLBACK
+    let _ = Http.option(session, 73, Count { value: 32 }, 4)
+    let _ = Http.option(session, 74, Count { value: 32 }, 4)
+    let _ = Http.option(session, 140, Count { value: 1 }, 4)
+    if async_mode {
+        if Http.option(session, 133, Count { value: 3 }, 4) == 0 {
+            let _ = Http.option(session, 133, Count { value: 1 }, 4)
+        }
+        let _ = Http.option(session, 189, Count { value: 1200 }, 4)
+    }
+}
+
+// Reuse the asynchronous WinHTTP session, not a request handle. Every new
+// request disables cookies and automatic sign-in, including after redirects.
+priv fn open_transport(mut t: Transport, ep: Endpoint) -> u64 needs { Http } {
+    let key = origin_key(ep)
+    if t.conn != 0 && key == t.connected { return t.conn }
+    if t.conn != 0 { Http.close(t.conn)
+        t.conn = 0 }
+    if t.session == 0 {
+        t.session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0x10000000)
+        if t.session == 0 { return 0 }
+        configure_session(t.session, true)
+    }
+    t.conn = Http.connect(t.session, wide(ep.host), ep.port, 0)
+    t.connected = key
+    t.conn
+}
+
+priv fn close_transport(t: Transport) needs { Http } {
+    if t.conn != 0 { Http.close(t.conn) }
+    if t.session != 0 { Http.close(t.session) }
+}
+
+priv fn protocol_used(request_handle: u64) -> u32 needs { Http } {
+    let mode = Count {}
+    let n = Count { value: 4 }
+    if Http.query_option(request_handle, 134, mut mode, mut n) == 0 { return 0 }
+    mode.value & 3
+}
+
+priv fn retry_delay(r: u64, attempt: u64) -> u64 needs { Http, Native } {
+    let delay = 200u64 << std.num.min(6u64, attempt)
+    let value = header(r, 36)
+    if value.is_empty() { return delay }
+    let parsed: Option<u64> = try std.num.parse_u64(value)
+    if parsed is .Some(seconds) {
+        return std.num.max(delay, std.num.min(seconds, 86400u64)*1000)
+    }
+    let stamp = timestamp(value)
+    let now = Word {}
+    Native.wall(mut now)
+    let seconds = now.value/10000000
+    if stamp > seconds { return std.num.max(delay, std.num.min(stamp-seconds, 86400u64)*1000) }
+    delay
+}
+
+priv fn rest(m: Meter, ms: u64) needs { Native } {
+    let end = Native.ticks()+ms
+    defer m.retry_seconds.store(0, .Release)
+    while !m.stop.load(.Acquire) {
+        let now = Native.ticks()
+        if now >= end { break }
+        if ms >= 500 { m.retry_seconds.store((end-now+999)/1000, .Release) }
+        Native.sleep(std.num.min(50u64, end-now).to_u32())
+    }
+}

@@ -1,0 +1,102 @@
+namespace blooddm
+
+// Synchronous probe and single-stream downloads use WinHTTP directly.
+// Ranged transfers use a separate asynchronous session in async.blood.
+@repr(C)
+@derive(Copy)
+priv struct Count { value: u32 = 0 }
+
+priv shareable extern service Http {
+    fn query_option(h: u64, key: u32, mut value: Count, mut len: Count) -> i32 = "WinHttpQueryOption"
+    fn proxy(@ptr agent: [u16], proxy: u32, @ptr address: [u16], bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn open(@ptr agent: [u16], proxy: u32, proxy_name: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn option(h: u64, key: u32, value: Count, size: u32) -> i32 = "WinHttpSetOption"
+    fn connect(session: u64, @ptr host: [u16], port: u16, flags: u32) -> u64 = "WinHttpConnect"
+    fn request(conn: u64, verb: u64, @ptr path: [u16], version: u64, referer: u64, accepts: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn send(r: u64, @ptr headers: [u16], count: u32, body: u64, bytes: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(r: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn query_named(r: u64, key: u32, @ptr name: [u16], @ptr mut buf: [u16], mut size: Count, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn query(r: u64, key: u32, name: u64, @ptr mut buf: [u16], mut size: Count, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn read(r: u64, @ptr mut buf: [u8], count: u32, mut used: Count) -> i32 = "WinHttpReadData"
+    fn close(h: u64) = "WinHttpCloseHandle"
+    fn parse_time(@ptr stamp: [u16], @ptr mut date: [u16]) -> i32 = "WinHttpTimeToSystemTime"
+    fn file_time(@ptr date: [u16], @ptr mut stamp: [u64]) -> i32 = "SystemTimeToFileTime"
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    std.sys.utf8_to_utf16_nul(s)
+}
+
+priv fn header(r: u64, kind: u32) -> str needs { Http } {
+    let data = Vec.filled<u16>(1024, 0)
+    let size = Count { value: 2048 }
+    if Http.query(r, kind, 0, mut data.items.slice_mut(0, 1024), mut size, 0) == 0 { return "" }
+    std.utf16.utf16_to_utf8_lossy(data[0..size.value.to_u64() / 2]).trim()
+}
+
+priv fn status_code(r: u64) -> u64 needs { Http } {
+    std.num.parse_u64(header(r, 19)) ?? 0
+}
+
+priv fn content_size(r: u64) -> u64 needs { Http } {
+    std.num.parse_u64(header(r, 5)) ?? std.u64.MAX
+}
+
+priv fn timestamp(s: str) -> u64 needs { Http } {
+    let date = Vec.filled<u16>(8, 0)
+    let ticks = Vec.filled<u64>(1, 0)
+    if s.is_empty() || Http.parse_time(wide(s), mut date.items.slice_mut(0, 8)) == 0 { return 0 }
+    if Http.file_time(date, mut ticks.items.slice_mut(0, 1)) == 0 { return 0 }
+    ticks[0] / 10000000
+}
+
+// RFC 9110 sections 8.8.2 and 13.1.5. Never send a weak tag in If-Range.
+priv fn validator(r: u64) -> str needs { Http } {
+    let tag = header(r, 54)
+    if tag.starts_with("\"") && tag.ends_with("\"") && tag.len() >= 2 { return tag }
+    if !tag.is_empty() { return "" }
+    let stamp = header(r, 11)
+    let modified = timestamp(stamp)
+    if modified > 0 && timestamp(header(r, 9)) >= modified + 60 { return stamp }
+    ""
+}
+
+priv fn request(conn: u64, ep: Endpoint, extra: str) -> u64 needs { Http } {
+    let flags: u32 = if ep.secure { 0x00800000 } else { 0 }
+    let r = Http.request(conn, 0, wide(ep.path), 0, 0, 0, flags)
+    if r == 0 { return 0 }
+    let headers = wide("Accept-Encoding: identity\r\n$extra")
+    if Http.option(r, 77, Count { value: 2 }, 4) == 0 ||
+        Http.option(r, 63, Count { value: 1 }, 4) == 0 ||
+        Http.send(r, headers, (headers.len() - 1).to_u32(), 0, 0, 0, 0) == 0 ||
+        Http.receive(r, 0) == 0 {
+        Http.close(r)
+        return 0
+    }
+    r
+}
+
+priv fn plain(r: u64) -> bool needs { Http } {
+    let enc = std.text.ascii_lower_str(header(r, 29))
+    enc.is_empty() || enc == "identity"
+}
+
+priv fn probe_size(range: str, requested: u64) -> u64 {
+    let fields = range.split("/")
+    if fields.len() != 2 { return 0 }
+    let n = std.num.parse_u64(fields[1]) ?? 0
+    if n == 0 || n > 0x7FFFFFFFFFFFFFFF { return 0 }
+    let last = std.num.min(n, requested) - 1
+    if fields[0] == "bytes 0-$last" { n } else { 0 }
+}
+
+priv fn http_error(code: u64) -> str {
+    match code {
+        0 => "Could not connect. Check the link or your internet connection."
+        401 | 403 => "Access denied. Try a fresh direct link."
+        404 | 410 => "File not found. Check the link."
+        429 => "Too many requests. Try again later."
+        _ => "The server returned HTTP $code."
+    }
+}

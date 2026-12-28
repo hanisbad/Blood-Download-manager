@@ -1,0 +1,132 @@
+namespace blooddm
+
+priv fn menu_line(w: u64, menu: u64, id: u64, name: str, enabled: bool) needs { Win } {
+    Win.append(menu,if enabled { 0 } else { 3 },id,menu_text(w,name))
+}
+
+priv fn menu_check(w: u64, menu: u64, id: u64, name: str, checked: bool) needs { Win } {
+    Win.append(menu,if checked { 8 } else { 0 },id,menu_text(w,name))
+}
+
+priv fn separator(menu: u64) needs { Win } { Win.append(menu,0x800,0,wide("")) }
+
+priv fn file_menu(menu: u64, a: App) needs { Win } {
+    let w = a.view.w
+    let i = selected(a.view)
+    let valid = i < a.lib.jobs.len()
+    let state = if valid { a.lib.jobs[i].state.clone() } else { "" }
+    menu_line(w,menu,115,"&Resume",state == "Paused" || state == "Failed")
+    menu_line(w,menu,116,"&Stop",state == "Queued" || state == "Downloading")
+    menu_line(w,menu,338,"Show in &folder",state == "Finished")
+    separator(menu)
+    menu_line(w,menu,343,"Copy &download link",valid && !a.lib.jobs[i].url.is_empty())
+    menu_line(w,menu,344,"Copy file &path",valid)
+    menu_line(w,menu,345,"Download &next",state == "Paused" || state == "Queued" || state == "Failed")
+    separator(menu)
+    menu_line(w,menu,117,"&Delete from list\tDel",valid && state != "Pausing")
+    menu_check(w,menu,315,"Pre&view",a.view.preview)
+}
+
+priv fn queue_menu(w: u64, menu: u64, start: bool) needs { Win } {
+    if start {
+        Win.append(menu,0,311,menu_text(w,"&Start main download queue"))
+        Win.append(menu,0,346,menu_text(w,"&Retry failed downloads"))
+    } else { Win.append(menu,0,313,menu_text(w,"S&top main download queue")) }
+    Win.append(menu,0,310,menu_text(w,"Open &scheduler…"))
+}
+
+priv fn desk_menu(a: App, id: u64) needs { Win } {
+    let w = a.view.w
+    let menu = Win.popup()
+    defer Win.free_menu(menu)
+    let busy = a.view.prompt != 0
+    if id == 168 {
+        menu_line(w,menu,101,"Add &URL…\tCtrl+N",!busy)
+        menu_line(w,menu,302,"Add &torrent…",!busy)
+        menu_line(w,menu,2300,"Add &multiple links…\tCtrl+B",!busy)
+        menu_line(w,menu,137,"Paste from &clipboard\tCtrl+V",!busy)
+        separator(menu)
+        Win.append(menu,0,102,menu_text(w,"&Open download folder"))
+        Win.append(menu,0,106,menu_text(w,"Change save &folder…"))
+        separator(menu)
+        Win.append(menu,0,150,menu_text(w,"E&xit"))
+    } else if id == 170 { file_menu(menu,a) }
+    else if id == 162 {
+        menu_line(w,menu,306,"&Stop all",a.active != 0)
+        Win.append(menu,0,311,menu_text(w,"Start &queue"))
+        Win.append(menu,0,346,menu_text(w,"&Retry failed downloads"))
+        Win.append(menu,0,310,menu_text(w,"S&cheduler…"))
+        separator(menu)
+        Win.append(menu,0,308,menu_text(w,"Delete co&mpleted…"))
+        Win.append(menu,0,309,menu_text(w,"Delete missing &files from list…"))
+        separator(menu)
+        let limits = Win.popup()
+        for n in [1u64,4,8,16,32] {
+            menu_check(w,limits,n+140,if n == 1 { "1 connection" } else { "Up to $n connections" },a.lib.limit == n)
+        }
+        Win.append(menu,16,limits,menu_text(w,"&Connections per file"))
+        Win.append(menu,0,212,menu_text(w,"Speed &limiter…"))
+        Win.append(menu,0,161,menu_text(w,"&Options…\tCtrl+,"))
+    } else if id == 163 {
+        menu_check(w,menu,316,"&Categories",!a.view.tree_hidden)
+        menu_check(w,menu,315,"&Preview",a.view.preview)
+        menu_line(w,menu,138,"&Find…\tCtrl+F",!busy)
+        menu_line(w,menu,240,"&Files\tCtrl+E",!busy)
+        Win.append(menu,0,347,menu_text(w,"Reset column &widths"))
+        separator(menu)
+        Win.append(menu,0,133,menu_text(w,"Co&mpact view"))
+        Win.append(menu,0,341,menu_text(w,"Modern &layout"))
+        menu_check(w,menu,135,"Show &mascot",a.lib.courier)
+        Win.append(menu,0,211,menu_text(w,"&Appearance…"))
+        language_menu(w,menu)
+    } else if id == 164 {
+        Win.append(menu,0,119,menu_text(w,"Connect &Chrome…"))
+        Win.append(menu,0,139,menu_text(w,"Connect &Firefox…"))
+        Win.append(menu,0,109,menu_text(w,"&About Blood Download Manager"))
+    } else if id == 303 {
+        Win.append(menu,0,336,menu_text(w,"Open .&torrent file…"))
+        Win.append(menu,0,302,menu_text(w,"Open &magnet link…"))
+    } else { queue_menu(w,menu,id == 312) }
+    let r = Rect {}
+    Win.bounds(Win.ctrl(w,id.to_i32()),mut r)
+    let command = Win.track(menu,0x102,r.left,r.bottom,w,0)
+    if command != 0 { Win.post(w,0x8001,command.to_u64(),0) }
+}
+
+priv fn desk_filter(v: View, col: u64, x: i32, y: i32) needs { Win } {
+    let menu = Win.popup()
+    defer Win.free_menu(menu)
+    let w = v.w
+    if col == 4 || col == 5 || col == 6 {
+        let ids: Vec<u64> = [110,111,112,118,120,131]
+        let names: Vec<str> = ["All downloads","Unfinished","Finished","Paused","Active","Failed"]
+        for i in 0..ids.len() { menu_check(w,menu,ids[i],names[i],v.filter == i) }
+    } else if col == 0 {
+        menu_check(w,menu,110,"All downloads",v.filter == 0 && v.category == 0)
+        menu_check(w,menu,348,"Web downloads",v.filter == 7)
+        Win.append(menu,0,323,menu_text(w,"Torrents"))
+    } else if col == 1 || col == 11 {
+        Win.append(menu,0,138,menu_text(w,"&Find by file name…\tCtrl+F"))
+        separator(menu)
+        for i in 0..7 { menu_check(w,menu,317+i,tree_name(i),v.category == tree_category(i)) }
+    } else if col == 3 {
+        menu_check(w,menu,110,"All sizes",v.size_filter == 0)
+        menu_check(w,menu,350,"Under 10 MB",v.size_filter == 1)
+        menu_check(w,menu,351,"10 MB to under 1 GB",v.size_filter == 2)
+        menu_check(w,menu,352,"1 GB or larger",v.size_filter == 3)
+    } else if col == 10 { Win.append(menu,0,240,menu_text(w,"Browse by folder\tCtrl+E")) }
+    else { Win.append(menu,0,323,menu_text(w,"Torrent files")) }
+    separator(menu)
+    Win.append(menu,0,349,menu_text(w,"Clear all filters"))
+    let command = Win.track(menu,0x102,x,y,v.w,0)
+    if command != 0 { Win.post(v.w,0x8001,command.to_u64(),0) }
+}
+
+priv fn size_matches(n: u64, filter: u64) -> bool {
+    match filter {
+        1 => n < 10485760
+        2 => n >= 10485760 && n < 1073741824
+        3 => n >= 1073741824
+        _ => true
+    }
+}

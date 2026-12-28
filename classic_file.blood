@@ -1,0 +1,94 @@
+namespace blooddm
+
+priv fn copy_text(w: u64, text: str) -> bool needs { Win } {
+    if text.is_empty() { return false }
+    let data = wide(text)
+    let memory = Win.allocate(0x42,data.len()*2)
+    if memory == 0 { return false }
+    let ptr = Win.lock(memory)
+    if ptr != 0 {
+        let _ = Win.put_text(ptr,data)
+        Win.unlock(memory)
+        if Win.read_clip(w) != 0 {
+            let ok = Win.empty_clip() != 0 && Win.set_clip(13,memory) != 0
+            Win.close_clip()
+            if ok { return true }
+        }
+    }
+    let _ = Win.free_data(memory)
+    false
+}
+
+// OPENFILENAMEW (64-bit). Use the system picker, never execute an arbitrary
+// pasted command or handle a magnet as an HTTP job.
+@repr(C)
+priv struct OpenFile {
+    size: u32 = 152
+    owner: u64
+    instance: u64 = 0
+    filter: u64
+    custom: u64 = 0
+    custom_len: u32 = 0
+    type_index: u32 = 1
+    file: u64
+    length: u32 = 32768
+    file_title: u64 = 0
+    title_length: u32 = 0
+    folder: u64 = 0
+    title: u64 = 0
+    flags: u32 = 0x8180c
+    start: u16 = 0
+    extension: u16 = 0
+    suffix: u64 = 0
+    extra: u64 = 0
+    hook: u64 = 0
+    template: u64 = 0
+    reserved: u64 = 0
+    reserved2: u32 = 0
+    options: u32 = 0
+}
+
+priv fn torrent_file(w: u64) -> str needs { Win, Shell } {
+    let buffer = Vec.filled<u16>(32768,0)
+    let filter = wide("${tr(w,"Torrent files")} (*.torrent)")
+    for c in wide("*.torrent") { filter.push(c) }
+    filter.push(0)
+    let pointer = Win.pointer(mut buffer.items.slice_mut(0,32768),wide(""))
+    let data = Win.pointer(mut filter.items.slice_mut(0,filter.len()),wide("${tr(w,"Torrent files")} (*.torrent)"))
+    let info = OpenFile { owner: w, file: pointer, filter: data }
+    let result = Shell.file_dialog(mut info)
+    keep(filter)
+    if result == 0 { "" } else { from_nul(buffer) }
+}
+
+priv fn open_torrent(mut a: App, browse_file: bool) needs { Win, Shell, Disk, std.sys.Fs } {
+    let w = a.view.w
+    if a.view.prompt != 0 { return }
+    let value = if browse_file { torrent_file(w) } else { caption(Win.ctrl(w,103)).trim() }
+    if value.is_empty() && browse_file { return }
+    let normal = std.text.ascii_lower_str(value)
+    if !normal.starts_with("magnet:?") && !normal.ends_with(".torrent") {
+        label(w,337,"Paste a magnet link or browse for a .torrent file.")
+        Win.focus(Win.ctrl(w,103))
+        return
+    }
+    let io = PeerState {}
+    let name = ""
+    let hash = ""
+    let code = inspect_torrent(value,mut io,mut name,mut hash)
+    if code != 0 || hash.is_empty() {
+        if a.view.bar == 3 { label(w,337,peer_error(code)) }
+        else { inform(w,"Could not add torrent",peer_error(code)) }
+        return
+    }
+    if !enqueue_source(mut a,value,name,hash,io.total) {
+        inform(w,"Could not add torrent","Choose another download folder and try again.")
+        return
+    }
+    clear_desk_filter(mut a.view)
+    label(w,103,"")
+    a.view.bar = 0
+    layout(a.view)
+    persist(mut a)
+    Win.focus(Win.ctrl(w,121))
+}

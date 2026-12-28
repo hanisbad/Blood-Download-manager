@@ -1,0 +1,453 @@
+namespace blooddm
+
+// Desktop metrics use the reference's 120 dpi coordinate system. All layout,
+// drawing, hit-testing and scrolling share the same integer boundaries.
+priv fn px(n: i32) -> i32 needs { Win } {
+    (n * Win.dpi() + 60) / 120
+}
+
+priv fn desk(v: View) -> bool {
+    v.classic && !v.compact && !v.files && v.page == 0
+}
+
+priv fn desktop(w: u64) -> bool needs { Win } {
+    Win.prop(w, wide("Desk")) != 0
+}
+
+priv fn tool_ids() -> Vec<i32> {
+    [301,302,303,304,305,306,307,308,309,161,310,311,312,313,314,315]
+}
+
+priv fn tree_name(index: u64) -> str {
+    match index {
+        0 => "All Downloads"
+        1 => "Compressed"
+        2 => "Documents"
+        3 => "Music"
+        4 => "Programs"
+        5 => "Video"
+        6 => "Torrents"
+        7 => "Unfinished"
+        8 => "Finished"
+        9 => "Queues"
+        10 => "Active"
+        11 => "Paused"
+        12 => "Failed"
+        13 => "Main download queue"
+        _ => "Completed files"
+    }
+}
+
+priv fn tree_category(i: u64) -> u64 {
+    match i { 1 => 2, 2 => 1, 3 => 3, 4 => 6, 5 => 4, 6 => 8, _ => 0 }
+}
+
+priv fn menu_ids() -> Vec<i32> { [168,170,162,163,164] }
+
+priv fn create_desk(v: View) needs { Win } {
+    let ids = menu_ids()
+    let names: Vec<str> = ["Tasks","File","Downloads","View","Help"]
+    for i in 0..ids.len() {
+        if ids[i] != 163 { add_button(v, ids[i], names[i]) }
+    }
+    let tools: Vec<str> = ["Add URL","Add Torrent","Torrent options","Resume","Stop","Stop All",
+        "Delete","Delete Completed","Delete Missing","Options","Scheduler","Start Queue",
+        "Start queue options","Stop Queue","Stop queue options","Preview"]
+    let ids2 = tool_ids()
+    for i in 0..ids2.len() {
+        if ids2[i] != 161 { add_button(v, ids2[i], tools[i]) }
+    }
+    add_button(v, 316, "Hide categories")
+    for i in 0..15 {
+        add_button(v, node_id(i), tree_name(i))
+    }
+    add_button(v, 330, "Sort and filter columns")
+    add_button(v, 331, "Scroll columns")
+    add_text(v, 332, "", 4, 0)
+    let _ = Win.send(Win.ctrl(v.w,301),48,v.fonts[6],0)
+    add_button(v, 333, "Resize categories")
+    add_button(v, 334, "Cancel")
+    add_button(v, 335, "Add torrent")
+    add_button(v, 336, "Browse…")
+    add_text(v, 337, "", 0, 0)
+    add_button(v, 338, "Show in folder")
+    add_button(v, 339, "Clear")
+    add_text(v,340,"",7,0)
+    add_art(v,375)
+    show(v.w,340,false)
+}
+
+priv fn node_id(i: u64) -> i32 {
+    if i < 10 { 317+i.to_i32() } else { 370+i.to_i32()-10 }
+}
+
+priv fn tree_order() -> Vec<u64> {
+    [0,1,2,3,4,5,6,7,10,11,12,8,14,9,13]
+}
+
+priv fn hide_desk(w: u64) needs { Win } {
+    if Win.ctrl(w, 301) == 0 { return }
+    for id in menu_ids() { show(w,id,false) }
+    for id in 301..340 { show(w, id.to_i32(), false) }
+    for id in 370..376 { show(w, id.to_i32(), false) }
+}
+
+priv fn desk_row(w: u64) -> i32 needs { Win } {
+    px(if Win.prop(w, wide("Dense")) != 0 { 23 } else { 28 })
+}
+
+// Measure captions when the language or monitor changes, outside the paint loop.
+priv fn desk_caption_sizes(v: View) needs { Win, Gdi } {
+    let w = v.w
+    let dc = Win.dc(w)
+    if dc == 0 { return }
+    defer Win.release_dc(w,dc)
+    let font = v.fonts[7]
+    let names: Vec<str> = ["Tasks","File","Downloads","View","Help"]
+    for i in 0..names.len() {
+        let key = wide("MenuWidth$i")
+        let size = desk_measure(dc,font,tr(w,names[i])) + px(26)
+        let _ = Win.set_prop(w,key,size.to_u64())
+    }
+    let pane = px(210)
+    for i in 0..13 {
+        pane = std.num.max(pane,desk_measure(dc,font,tr(w,tree_name(i)))+px(96))
+    }
+    let _ = Win.set_prop(w,wide("CategoryWidth"),std.num.min(pane,px(287)).to_u64())
+    for i in 0..13 {
+        let key = wide("HeadingWidth$i")
+        let size = desk_measure(dc,font,tr(w,header_name(i))) + px(if has_filter(i) { 32 } else { 12 })
+        let _ = Win.set_prop(w,key,size.to_u64())
+    }
+}
+
+priv fn pane_width(v: View) -> i32 needs { Win } {
+    if v.tree_hidden { return 0 }
+    let size = px(v.tree_width)
+    if v.tree_width == 178 { size = std.num.max(size,Win.prop(v.w,wide("CategoryWidth")).to_i32()) }
+    std.num.min(std.num.max(px(139),size), client(v.w).right - px(365))
+}
+
+priv fn desk_left(v: View) -> i32 needs { Win } {
+    if v.tree_hidden { px(2) } else { px(8) + pane_width(v) }
+}
+
+priv fn menu_height() -> i32 needs { Win } {
+    px(38)
+}
+
+priv fn desk_header() -> i32 needs { Win } {
+    menu_height()+px(94)
+}
+
+priv fn desk_width(w: u64) -> i32 needs { Win } {
+    client(Win.ctrl(w,121)).right
+}
+
+priv fn desk_cols(w: u64, width: i32) -> Vec<i32> needs { Win } {
+    let sizes: Vec<i32> = [77,202,25,96,165,94,119,125,68,125,238,128,143]
+    let edges: Vec<i32> = [0]
+    // Give the later columns space before stretching the flexible text fields.
+    // User-set widths stay fixed, including when the remaining space is shared.
+    let weights: Vec<i32> = [0,4,0,1,2,0,0,0,0,1,3,1,2]
+    let weight = 0
+    let total = 0
+    for i in 0..sizes.len() {
+        let custom = Win.prop(w, wide("Col$i"))
+        if custom == 0 {
+            sizes[i] = std.num.max(px(sizes[i]),Win.prop(w,wide("HeadingWidth$i")).to_i32())
+        } else {
+            sizes[i] = px(custom.to_i32())
+            weights[i] = 0
+        }
+        total += sizes[i]
+        weight += weights[i]
+    }
+    let extra = std.num.max(0,width-total)
+    for i in 0..sizes.len() {
+        let delta = extra*weights[i]/std.num.max(1,weight)
+        let end = edges[i]+sizes[i]+delta
+        edges.push(end)
+        extra -= delta
+        weight -= weights[i]
+    }
+    edges
+}
+
+priv fn scroll_x(w: u64, edges: Vec<i32>, width: i32) -> i32 needs { Win } {
+    std.num.min(Win.prop(w, wide("ScrollX")).to_i32(),std.num.max(0,edges[edges.len()-1]-width))
+}
+
+priv fn header_name(i: u64) -> str {
+    match i {
+        0 => "Source"
+        1 => "File Name"
+        2 => "Q"
+        3 => "Size"
+        4 => "Status"
+        5 => "Time left"
+        6 => "Transfer rate"
+        7 => "Upload speed"
+        8 => "Peers"
+        9 => "Downloaded"
+        10 => "Save to"
+        11 => "File type"
+        _ => "Description"
+    }
+}
+
+priv fn desk_sort(i: u64) -> u64 {
+    match i { 1 => 180, 3 => 181, 4 => 182, 9 => 353, 10 => 354, 11 => 355, _ => 0 }
+}
+
+priv fn layout_tree(v: View, top: i32, bottom: i32) needs { Win } {
+    let w = v.w
+    let pane = pane_width(v)
+    show(w,316,!v.tree_hidden)
+    show(w,333,!v.tree_hidden)
+    place(w,316,px(3),top+px(1),std.num.max(1,pane-px(3)),px(33)-px(1))
+    place(w,333,pane+px(2),top,px(6),bottom-top)
+    let y = top+px(33)
+    let h = std.num.min(px(27),std.num.max(px(22),(bottom-y-px(2))/10))
+    for i in tree_order() {
+        let visible = !v.tree_hidden && (i == 0 || (i > 6 && i < 10) ||
+            (i >= 1 && i <= 6 && v.all_open) || (i >= 10 && i <= 12 && v.unfinished_open) ||
+            (i == 13 && v.queues_open) || (i == 14 && v.finished_open))
+        let id = node_id(i)
+        let fits = y+h <= bottom-px(2)
+        show(w, id, visible && fits)
+        if visible && fits {
+            place(w, id, px(3), y, pane-px(3), h)
+            y += h
+        }
+    }
+    let neutral = Win.prop(w,wide("Neutral")) != 0
+    let room = bottom-y-px(14)
+    let corner = std.num.min(px(if neutral { 68 } else { 58 }),std.num.min(room,pane-px(24)))
+    let picture = !v.tree_hidden && Win.prop(w,wide("Courier")) != 0 &&
+        Win.number(w,-21) == 0 && corner >= px(52)
+    if picture { place(w,375,px(12),bottom-px(12)-corner,if neutral { corner*160/112 } else { corner },corner) }
+    show(w,375,picture)
+}
+
+priv fn layout_bar(v: View, width: i32) needs { Win } {
+    let w = v.w
+    let menus = menu_ids()
+    let caption = px(54)
+    let bar_top = menu_height()
+    let left = px(6)
+    let room = width-3*caption-left-px(38)
+    let total = 0
+    for i in 0..menus.len() { total += Win.prop(w,wide("MenuWidth$i")).to_i32() }
+    for i in 0..menus.len() {
+        let natural = Win.prop(w,wide("MenuWidth$i")).to_i32()
+        let size = if total > room { natural*room/total } else { natural }
+        place(w,menus[i],left,0,size,bar_top)
+        show(w,menus[i],true)
+        left += size
+    }
+    for id in 165..168 {
+        place(w,id.to_i32(),width-caption*(168-id.to_i32()),0,caption,bar_top)
+    }
+    let url = v.bar == 1
+    let search = v.bar == 2
+    let torrent = v.bar == 3
+    let tools = tool_ids()
+    let positions: Vec<i32> = [0,70,164,183,266,348,430,512,601,694,777,860,948,970,1054,1073,1156]
+    // Reserve room for one-word commands when two-word labels wrap.
+    let narrow: Vec<i32> = [0,48,108,124,184,226,286,337,388,450,508,584,637,653,706,722,788]
+    let span = std.num.min(width,px(1156))
+    let room = std.num.max(0,span-px(788))
+    let regular = v.bar == 0
+    flag(w,"Magnets",torrent)
+    let x = 0
+    let commands: i32 = 0
+    for i in 0..tools.len() {
+        let small = narrow[i+1]*span/788
+        if tools[i] != 303 && tools[i] != 312 && tools[i] != 314 { commands += 1 }
+        let end = small+(positions[i+1]*span/1156-small)*room/(px(1156)-px(788))+(width-span)*commands/13
+        place(w,tools[i],x,bar_top,end-x,desk_header()-bar_top)
+        x = end
+        show(w, tools[i],regular)
+    }
+    show(w,103,url || torrent)
+    show(w,104,url)
+    show(w,130,search)
+    show(w,334,!regular)
+    show(w,335,torrent)
+    show(w,336,torrent)
+    show(w,337,!regular)
+    show(w,339,search)
+    show(w,108,false)
+    if regular { return }
+    let x = px(14)
+    let right = width-px(if torrent { 350 } else { 238 })
+    place(w,337,x,bar_top+px(10),width-2*x,px(25))
+    place(w,if search { 130 } else { 103 },x+px(7),bar_top+px(48),right-x-px(14),px(25))
+    place(w,334,width-px(113),bar_top+px(43),px(100),px(35))
+    label(w,334,if search { "Done" } else { "Cancel" })
+    place(w,if torrent { 335 } else if url { 104 } else { 339 },width-px(227),bar_top+px(43),px(106),px(35))
+    if torrent { place(w,336,right+px(8),bar_top+px(43),px(106),px(35)) }
+}
+
+priv fn layout_desk(v: View) needs { Win } {
+    let w = v.w
+    if Win.ctrl(w,301) == 0 { create_desk(v) }
+    for id in [102u64,106,110,112,113,114,118,120,122,126,127,128,129,131,132,133,160,180,181,182,183,184,240] {
+        show(w,id.to_i32(),false)
+    }
+    let r = client(w)
+    let top = desk_header()
+    let bottom = r.bottom-px(40)
+    let left = desk_left(v)
+    let width = r.right-left-px(10)
+    let list = Win.ctrl(w,121)
+    let detail = v.preview && bottom-top >= px(230)
+    let panel = if detail { px(82) } else { 0 }
+    let row = desk_row(w)
+    if Win.send(list,0x1a1,0,0) != row.to_u64() { let _ = Win.send(list,0x1a0,0,row.to_u64()) }
+    label(w,161,"Options")
+    let _ = Win.set_prop(w,wide("DeskLeft"),left.to_u64())
+    let _ = Win.set_prop(w,wide("DeskTop"),top.to_u64())
+    if v.bar == 0 { let _ = Win.remove_prop(w,wide("DeskBar")) }
+    else { let _ = Win.set_prop(w,wide("DeskBar"),v.bar) }
+    layout_bar(v,r.right)
+    layout_tree(v,top,bottom)
+    place(w,121,left+1,top+px(33),width-2,bottom-top-px(56)-panel)
+    place(w,330,left+1,top+2,width-2,px(33)-2)
+    place(w,331,left+1,bottom-px(23)-panel,width-2,px(22))
+    place(w,332,left+1,bottom-panel,width-2,std.num.max(1,panel-1))
+    place(w,338,r.right-px(148),bottom-px(56),px(130),px(34))
+    show(w,332,detail)
+    show(w,338,detail)
+    place(w,125,px(4),bottom,r.right/3,px(35))
+    place(w,124,r.right/3+px(4),bottom,r.right-r.right/3-px(14),px(35))
+    for id in [121u64,124,125,330,331] { show(w,id.to_i32(),true) }
+    Win.invalidate(w,0,1)
+}
+
+priv fn desk_enabled(w: u64, id: i32, on: bool) needs { Win } {
+    let c = Win.ctrl(w,id)
+    if (Win.number(c,-16) & 0x08000000 == 0) != on {
+        Win.enable(c,if on { 1 } else { 0 })
+        Win.invalidate(c,0,0)
+    }
+}
+
+priv fn desk_data(v: View, lib: Library) needs { Win } {
+    let w = v.w
+    let total = lib.jobs.len()
+    let done: u64 = 0
+    let active = false
+    let level: u64 = 0
+    for job in lib.jobs {
+        if job.state == "Finished" { done += 1 }
+        if job.state == "Downloading" || job.state == "Queued" { active = true }
+        if job.state == "Downloading" { level = progress(job.done,job.total) }
+    }
+    let index = selected(v)
+    let valid = index < total
+    let state = if valid { lib.jobs[index].state.clone() } else { "" }
+    // In classic view the neutral reservoir follows measured progress. No animation timer.
+    let pose: u64 = if !lib.neutral { if active { 1 } else { 0 } }
+        else if active { 100000 + level } else if done > 0 && done == total { 300000 } else { 200000 }
+    set_value(Win.ctrl(w,375),pose)
+    desk_enabled(w,304,state == "Paused" || state == "Failed")
+    desk_enabled(w,305,state == "Downloading" || state == "Queued")
+    desk_enabled(w,306,active)
+    desk_enabled(w,307,valid && state != "Pausing")
+    desk_enabled(w,308,done > 0)
+    desk_enabled(w,309,done > 0)
+    desk_enabled(w,313,active)
+    desk_enabled(w,338,state == "Finished")
+    set_value(Win.ctrl(w,315),if v.preview { 1 } else { 0 })
+    let counts = [total,total-done,done]
+    for i in 0..15 {
+        let open = if i == 0 { v.all_open } else if i == 7 { v.unfinished_open }
+            else if i == 8 { v.finished_open } else { v.queues_open }
+        let on = if i == 0 { v.filter == 0 && v.category == 0 }
+            else if i <= 6 { v.filter == 0 && v.category == tree_category(i) }
+            else if i == 7 { v.filter == 1 } else if i == 8 { v.filter == 2 }
+            else if i == 10 { v.filter == 4 } else if i == 11 { v.filter == 3 }
+            else if i == 12 { v.filter == 5 } else { v.filter == 6 && i == 9 }
+        let id = node_id(i)
+        if i == 0 || i == 7 || i == 8 {
+            let n = counts[if i == 0 { 0u64 } else { i-6 }]
+            label(w,id,"${tr(w,tree_name(i))} ($n)")
+        }
+        set_value(Win.ctrl(w,id), (if on { 1u64 } else { 0 }) + (if open { 2u64 } else { 0 }))
+    }
+    if v.preview {
+        if !valid { label(w,332,tr(w,"Select a download to see its details.")) }
+        else { preview_job(w,lib.jobs[index],v.transfer_note) }
+    }
+    set_value(Win.ctrl(w,330),v.order*2+(if v.reverse { 1 } else { 0 }))
+    if v.order == 0 { Win.invalidate(Win.ctrl(w,330),0,0) }
+}
+
+priv fn fraction(n: u64, digits: u64) -> str {
+    let p: u64 = if digits == 2 { 100 } else { 1000 }
+    let right = n % p
+    let pad = if right < 10 && digits == 3 { "00" } else if right < 10 || (digits == 3 && right < 100) { "0" } else { "" }
+    "${n/p}.$pad$right"
+}
+
+priv fn desk_size(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let units: Vec<str> = ["B","KB","MB","GB","TB","PB","EB"]
+    let unit: u64 = 0
+    let step: u64 = 1
+    while n / step >= 1024 {
+        step *= 1024
+        unit += 1
+    }
+    let value = (n.to_f64()*100.0/step.to_f64()+0.5).to_u64()
+    "${fraction(value,2)} ${units[unit]}"
+}
+
+priv fn desk_rate(n: u64) -> str {
+    let high = n >= 1048576
+    let value = (n.to_f64()*1000.0/(if high { 1048576.0 } else { 1024.0 }) + 0.5).to_u64()
+    "${fraction(value,3)} ${if high { "MB" } else { "KB" }}/sec"
+}
+
+priv fn desk_line(job: Job, rate: u64, phase: str) -> str {
+    let live = job.state == "Downloading"
+    let size = if job.total > 0 || job.state == "Finished" { desk_size(job.total) } else { "" }
+    let speed = if live && rate > 0 && phase.is_empty() { desk_rate(rate) } else { "" }
+    let eta = ""
+    let state = if job.state == "Finished" { "Complete" } else { job.state.clone() }
+    if live && !phase.is_empty() { state = phase.clone() }
+    else if live && job.total > 0 {
+        let value = (job.done.to_f64()*10000.0/job.total.to_f64()).to_u64()
+        state = "${fraction(value,2)}%"
+        if rate > 0 && job.done < job.total {
+            let seconds = (job.total-job.done-1)/rate+1
+            eta = if seconds < 60 { "$seconds sec" } else if seconds < 3600 {
+                "${seconds/60} min ${seconds%60} sec"
+            } else { "${seconds/3600} hr ${seconds/60%60} min" }
+        }
+    } else if live { state = if job.done == 0 { "Connecting…" } else { amount(job.done) } }
+    let torrent = !job.bt_id.is_empty()
+    let detail = if job.detail.is_empty() { job.description } else { job.detail }
+    let source = if torrent { "BT" } else { "Web" }
+    let up = if torrent && live { desk_rate(job.upload) } else { "" }
+    let peers = if torrent && live { "${job.peers}" } else { "" }
+    "${job.name}\t$size\t$state\t$eta\t$speed\t${progress(job.done,job.total)}\t${job.state}\t${desk_size(job.done)}\t${job.folder}\t${category_title(job_category(job))}\t$detail\t$source\t$up\t$peers"
+}
+
+priv fn desk_status(w: u64, speed: u64, phase: str) needs { Win } {
+    if !phase.is_empty() { label(w,124,phase)
+        return }
+    let state = tr(w,"1 downloading")
+    label(w,124,if speed == 0 { state } else { "$state, ${desk_rate(speed)}" })
+}
+
+priv fn preview_job(w: u64, item: Job, phase: str) needs { Win } {
+    if item.state == "Downloading" && !phase.is_empty() {
+        label(w,332,"${item.name}\t$phase\t${local_path(item.folder,item.name)}")
+        return
+    }
+    let size = if item.total == 0 { tr(w,item.state) } else { "${tr(w,item.state)}    ${desk_size(item.done)} ${if locale(w) == 0 { "of" } else { "/" }} ${desk_size(item.total)}" }
+    label(w,332,"${item.name}\t$size    ${tr(w,item.detail)}\t${local_path(item.folder,item.name)}")
+}

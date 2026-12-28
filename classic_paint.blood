@@ -1,0 +1,267 @@
+namespace blooddm
+
+priv fn desk_palette(w: u64) -> Palette needs { Win } {
+    if Win.prop(w,wide("Neutral")) == 0 {
+        if Win.prop(w,wide("Light")) != 0 {
+            return Palette { bg: 0xffffff, ink: 0x211a23, sub: 0x625662, line: 0xe8e4e9, edge: 0xc1b7c4,
+                accent: 0x3011bd, press: 0x291199, tint: 0xdedbff, alert: 0x3311b4, soft: 0xf7f5f8, hover: 0xf0eeff }
+        }
+        return Palette { bg: 0x1c191c, ink: 0xf9f6fb, sub: 0xbeb6c2, line: 0x312d33, edge: 0x514952,
+            accent: 0x3615c6, press: 0x4223d9, tint: 0x30205d, alert: 0x796aff, soft: 0x110e12, hover: 0x312732 }
+    }
+    if Win.prop(w,wide("Light")) == 0 {
+        Palette { bg: 0x393939, ink: 0xf8f8f8, sub: 0xd0d0d0, line: 0x505050, edge: 0x777777,
+            accent: 0x976416, press: 0x824e1d, tint: 0x724925, alert: 0xbfdfff, soft: 0x202020, hover: 0x514941 }
+    } else {
+        Palette { bg: 0xffffff, ink: 0x181818, sub: 0x565656, line: 0xebe6e2, edge: 0xc5bbb3,
+            accent: 0x994b15, press: 0x853b0b, tint: 0xfadcb9, alert: 0x3737aa, soft: 0xf4f4f4, hover: 0xf7eee0 }
+    }
+}
+
+priv fn desk_font(w: u64) -> u64 needs { Win } {
+    Win.send(Win.ctrl(w,340),49,0,0)
+}
+
+priv fn desk_body(w: u64) -> u64 needs { Win } {
+    // Reuse the preview's regular Segoe UI face at the same size as the headers.
+    Win.send(Win.ctrl(w,332),49,0,0)
+}
+
+priv fn desk_focus(dc: u64, w: u64, r: Rect, p: Palette) needs { Gdi, Win } {
+    if Win.number(w,-21) != 0 {
+        Gdi.focus(dc,r)
+        return
+    }
+    let color = if blood_desk(w) { p.alert } else if Win.prop(w,wide("Light")) != 0 { p.accent } else { 0xf5c763 }
+    fill(dc,box(r.left,r.top,r.right-r.left,1),color)
+    fill(dc,box(r.left,r.bottom-1,r.right-r.left,1),color)
+    fill(dc,box(r.left,r.top,1,r.bottom-r.top),color)
+    fill(dc,box(r.right-1,r.top,1,r.bottom-r.top),color)
+}
+
+priv fn desk_art(dc: u64, w: u64, i: u64, x: i32, y: i32, d: i32) needs { Win, Gdi } {
+    let key = wide("DeskArt$i")
+    let icon = Win.prop(w,key)
+    if icon == 0 {
+        let data = std.enc.base64_decode_vec(desk_png(i),.Standard) ?? []
+        if data.is_empty() { return }
+        icon = Win.icon_png(data,data.len().to_u32(),1,0x30000,d,d,0)
+        if icon == 0 { return }
+        if Win.set_prop(w,key,icon) == 0 { Win.free_icon(icon)
+            return }
+    }
+    Gdi.icon(dc,x,y,icon,d,d,0,0,3)
+}
+
+priv fn desk_background(w: u64, dc: u64) needs { Win, Gdi } {
+    let p = palette(w)
+    let r = client(w)
+    fill(dc,r,p.bg)
+    fill(dc,box(0,0,r.right,menu_height()),p.soft)
+    if blood_desk(w) {
+        fill(dc,box(0,r.bottom-px(40),r.right,px(40)),p.soft)
+        fill(dc,box(0,r.bottom-2,r.right,2),p.accent)
+    }
+    let left = Win.prop(w,wide("DeskLeft")).to_i32()
+    let top = Win.prop(w,wide("DeskTop")).to_i32()
+    let bottom = r.bottom-px(40)
+    if top < 1 || bottom <= top { return }
+    if left > px(20) {
+        let tw = left-px(8)
+        fill(dc,box(px(2),top,tw,bottom-top),p.edge)
+        fill(dc,box(px(2)+1,top+1,tw-2,bottom-top-2),p.soft)
+    }
+    let width = r.right-left-px(10)
+    fill(dc,box(left,top,width,bottom-top),p.edge)
+    fill(dc,box(left+1,top+1,width-2,bottom-top-2),p.line)
+    let bar = Win.prop(w,wide("DeskBar"))
+    if bar != 0 {
+        let x = px(14)
+        let y = menu_height()+px(42)
+        let right = r.right-px(if bar == 3 { 350 } else { 238 })
+        let input = Win.ctrl(w,if bar == 2 { 130 } else { 103 })
+        fill(dc,box(x,y,right-x,px(37)),if Win.focused() == input { p.alert } else { p.edge })
+        fill(dc,box(x+1,y+1,right-x-2,px(37)-2),p.soft)
+    }
+}
+
+priv fn desk_text(dc: u64, font: u64, r: Rect, s: str, color: u32, align: u32) needs { Gdi } {
+    if r.right <= r.left || s.is_empty() { return }
+    // Use the same pixel metrics as desk_measure. Negative layout padding
+    // cuts the first and last glyphs off at the edge of child windows.
+    let old = Gdi.select(dc,font)
+    Gdi.mode(dc,1)
+    Gdi.color(dc,color)
+    let bounds = r
+    let _ = Gdi.draw(dc,wide(s),-1,mut bounds,0x8824 | align)
+    let _ = Gdi.select(dc,old)
+}
+
+// Use the same native renderer as the grid. Avoid starting the full text
+// shaping pipeline for the first title-bar symbol in a classic window.
+priv fn desk_glyph(dc: u64, r: Rect, code: u32, size: i32, color: u32) needs { Win, Gdi } {
+    let font = face(size,400,"Segoe Fluent Icons")
+    let symbol = ""
+    std.text.push_char(mut symbol,std.text.Char(code))
+    desk_text(dc,font,r,symbol,color,1)
+    Gdi.delete(font)
+}
+
+priv fn desk_measure(dc: u64, font: u64, s: str) -> i32 needs { Gdi } {
+    let old = Gdi.select(dc,font)
+    let data = wide(s)
+    let size: Vec<i32> = [0,0]
+    let _ = Gdi.measure(dc,data,data.len().to_i32()-1,mut size.items.slice_mut(0,2))
+    let _ = Gdi.select(dc,old)
+    size[0]
+}
+
+priv fn desk_tool(w: u64, dc: u64, item: DrawItem, p: Palette, hot: bool) needs { Win, Gdi } {
+    let r = client(item.window)
+    let disabled = item.state & 4 != 0 || Win.number(item.window,-16) & 0x08000000 != 0
+    let held = item.state & 1 != 0 || (item.id == 315 && Win.number(item.window,-21) != 0)
+    let font = if client(w).right < px(960) { Win.send(Win.ctrl(w,301),49,0,0) }
+        else if item.id == 301 { desk_font(w) } else { desk_body(w) }
+    let mid = r.right/2
+    if !disabled && (held || hot) { fill(dc,r,if held { p.tint } else { p.hover }) }
+    if item.id == 303 || item.id == 312 || item.id == 314 {
+        fill(dc,box(0,px(22),1,px(30)),p.soft)
+        fill(dc,box(1,px(22),1,px(30)),p.line)
+        for k in 0..5 {
+            let d = px(5-k.to_i32())
+            fill(dc,box(mid-d,px(34+k.to_i32()),d*2-1,px(2)),p.sub)
+        }
+        return
+    }
+    let index: u64 = match item.id {
+        301 => 0, 302 => 1, 304 => 2, 305 => 3, 306 => 4, 307 => 5, 308 => 6, 309 => 7,
+        161 => 8, 310 => 9, 311 => 10, 313 => 11, _ => 12
+    }
+    let size = std.num.min(px(40),r.right-px(4))
+    if index == 0 && !disabled && Win.number(w,-21) == 0 {
+        art(dc,w,brand_mark(w,true),mid-size/2,px(28)-size/2,size)
+    } else {
+        let red_tool = (index >= 3 && index <= 7) || index == 11
+        let image = if disabled { index+16 } else if red_tool && blood_desk(w) {
+            index+(if Win.prop(w,wide("Light")) != 0 { 80 } else { 64 })
+        } else { index }
+        desk_art(dc,w,image,mid-size/2,px(28)-size/2,size)
+    }
+    if !disabled && (held || hot) { fill(dc,box(px(5),r.bottom-2,r.right-px(10),2),p.alert) }
+    let name = if item.id == 308 { tr(w,"Clear done") } else if item.id == 309 { tr(w,"Clear missing") } else { caption(item.window) }
+    let pad = px(2)
+    let ink = if disabled { p.sub } else { p.ink }
+    let width = r.right-2*pad
+    if desk_measure(dc,font,name) > width && name.contains(" ") {
+        let split = name.find(" ") ?? 0
+        desk_text(dc,font,box(pad,px(49),width,px(20)),name[0..split],ink,1)
+        desk_text(dc,font,box(pad,px(69),width,px(20)),name[split+1..name.len()],ink,1)
+    } else { desk_text(dc,font,box(pad,px(55),width,px(26)),name,ink,1) }
+}
+
+priv fn tree_dots(dc: u64, x: i32, start: i32, end: i32, horizontal: bool, color: u32) needs { Gdi, Win } {
+    let i = start
+    while i < end {
+        fill(dc,if horizontal { box(i,x,1,1) } else { box(x,i,1,1) },color)
+        i += px(3)
+    }
+}
+
+priv fn desk_node(w: u64, dc: u64, item: DrawItem, p: Palette, hot: bool) needs { Win, Gdi } {
+    let r = client(item.window)
+    let id = item.id
+    let i = if id >= 370 { id.to_u64()-360 } else { id.to_u64()-317 }
+    let root = i == 0 || (i >= 7 && i < 10)
+    let y = r.bottom/2
+    let x = px(if root { 54 } else { 78 })
+    let value = Win.number(item.window,-21)
+    let active = value & 1 != 0
+    let font = if active { desk_font(w) } else { desk_body(w) }
+    fill(dc,r,if active { p.tint } else if hot { p.hover } else { p.soft })
+    if active { fill(dc,box(0,0,px(3),r.bottom),p.alert) }
+    if root {
+        desk_glyph(dc,box(px(6),0,px(16),r.bottom),if value & 2 != 0 { 0xe70d } else { 0xe76c },10,p.ink)
+        tree_dots(dc,y,px(24),px(30),true,p.edge)
+    } else {
+        if i != 13 { tree_dots(dc,px(15),0,r.bottom,false,p.edge) }
+        tree_dots(dc,px(39),0,if i == 6 || i >= 12 { y } else { r.bottom },false,p.edge)
+        tree_dots(dc,y,px(39),px(52),true,p.edge)
+    }
+    let images: Vec<u64> = [32,37,36,38,39,40,41,33,34,35,49,50,51,35,48]
+    desk_art(dc,w,images[i],x-px(25),y-px(10),px(20))
+    let name = tr(w,tree_name(i))
+    let span = desk_measure(dc,font,name)
+    let limit = r.right-px(4)
+    if i == 0 || i == 7 || i == 8 {
+        let parts = caption(item.window).split("(")
+        if parts.len() == 2 {
+            let count = "(${parts[1]}"
+            let size = desk_measure(dc,font,count)
+            let right = std.num.min(x+span+px(5),limit-size)
+            desk_text(dc,font,box(right,0,size,r.bottom),count,p.sub,0)
+            limit = right-px(4)
+        }
+    }
+    desk_text(dc,font,box(x,0,limit-x,r.bottom),name,p.ink,0)
+}
+
+priv fn paint_desk_item(w: u64, dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let id = item.id
+    let r = client(item.window)
+    let font = desk_font(w)
+    let hot = Win.prop(item.window,wide("Hot")) != 0 || (item.kind == 4 && item.state & 1 != 0)
+    if (id == 124 || id == 125) && blood_desk(w) { fill(dc,r,p.soft) }
+    if id == 121 {
+        if item.item != std.u32.MAX { desk_line_item(w,dc,item,p) }
+        else { list_background(item.window,dc) }
+        return
+    }
+    if id >= 301 && id <= 315 || id == 161 { desk_tool(w,dc,item,p,hot) }
+    else if id == 330 { desk_heading(w,dc,item,p) }
+    else if id == 331 { desk_scroll(w,dc,item,p,hot) }
+    else if id == 333 { if hot { fill(dc,r,p.hover) } }
+    else if id == 316 {
+        desk_text(dc,font,box(px(6),0,r.right-px(28),r.bottom),tr(w,"Categories"),p.ink,0)
+        let x = box(r.right-px(22),0,px(20),r.bottom)
+        if hot { fill(dc,x,p.hover) }
+        desk_glyph(dc,x,0xe8bb,8,p.sub)
+        fill(dc,box(0,r.bottom-1,r.right,1),p.line)
+    } else if id >= 317 && id <= 326 || id >= 370 && id <= 374 { desk_node(w,dc,item,p,hot) }
+    else if id >= 165 && id <= 167 {
+        fill(dc,r,if !hot { p.soft } else if id == 167 { 0x2222ba } else { p.hover })
+        desk_glyph(dc,r,if id == 165 { 0xe921 } else if id == 167 { 0xe8bb } else if Win.zoom(w) != 0 { 0xe923 } else { 0xe922 },
+            12,if hot && id == 167 { p.white } else { p.ink })
+    } else if id == 162 || id == 163 || id == 164 || id == 168 || id == 170 {
+        fill(dc,r,if hot { p.hover } else { p.soft })
+        desk_text(dc,font,r,caption(item.window),p.ink,1)
+    } else if id == 125 || id == 124 {
+        let pad = px(4)
+        desk_text(dc,desk_body(w),box(pad,0,r.right-2*pad,r.bottom),caption(item.window),p.sub,if id == 125 { 0 } else { 2 })
+    } else if id == 332 {
+        let parts = caption(item.window).split("\t")
+        fill(dc,r,p.soft)
+        for i in 0..std.num.min(parts.len(),3u64) {
+            desk_text(dc,font,box(px(10),px(6+i.to_i32()*23),r.right-px(165),px(23)),parts[i],if i == 0 { p.ink } else { p.sub },0)
+        }
+    } else if id == 108 || id == 337 {
+        desk_text(dc,Win.send(item.window,49,0,0),box(px(2),0,r.right-px(4),r.bottom),caption(item.window),p.ink,0)
+    } else if item.kind == 4 {
+        let primary = id == 104 || id == 335
+        let bg = if primary { if hot { p.press } else { p.accent } } else if hot { p.tint } else { p.hover }
+        fill(dc,r,if primary { bg } else { p.edge })
+        fill(dc,box(1,1,r.right-2,r.bottom-2),bg)
+        let ink = if item.state & 4 != 0 { p.sub } else if primary { p.white } else { p.ink }
+        if primary { download_caption(dc,w,font,r,caption(item.window),ink,true) }
+        else { desk_text(dc,font,r,caption(item.window),ink,1) }
+    }
+    if id == 375 && Win.number(w,-21) == 0 {
+        fill(dc,r,p.soft)
+        if blood_desk(w) { desk_art(dc,w,96+std.num.min(1u64,Win.number(item.window,-21)),0,0,r.right) }
+        else { paint_cat(dc,item) }
+    }
+    if item.kind == 4 && item.state & 16 != 0 { desk_focus(dc,w,box(1,1,r.right-2,r.bottom-2),p) }
+}
+
+priv fn blood_desk(w: u64) -> bool needs { Win } {
+    Win.prop(w,wide("Neutral")) == 0 && Win.number(w,-21) == 0
+}

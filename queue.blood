@@ -1,0 +1,556 @@
+namespace blooddm
+
+priv struct App {
+    lib: Library
+    file: str
+    root: str
+    view: View
+    session_folder: str = ""
+    active: u64 = 0
+    next_job: u64 = 0
+    removing: bool = false
+    closing: bool = false
+    save_failed: bool = false
+    last_tick: u64 = 0
+    last_bytes: u64 = 0
+    speed: u64 = 0
+    sampled: bool = false
+}
+
+priv fn load_library(path: str, folder: str) -> Library needs { std.sys.Fs } {
+    let lib = std.json.decode<Library>(read_text(path)) ?? Library { folder: folder.clone() }
+    for job in mut lib.jobs {
+        job.peers = 0
+        job.upload = 0
+        if job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" {
+            job.state = "Paused"
+        }
+    }
+    if lib.limit != 1 && lib.limit != 4 && lib.limit != 8 && lib.limit != 16 && lib.limit != 32 { lib.limit = 32 }
+    match lib.speed_kb {
+        0 | 250 | 500 | 1000 | 2000 | 5000 | 10000 | 25000 | 50000 => {}
+        _ => lib.speed_kb = 0
+    }
+    lib
+}
+
+// Setup issues a new stamp only for an explicit layout choice. A subsequent
+// change from View takes priority until the user chooses again in setup.
+priv fn setup_choice(installed: str, stamp: str) -> str {
+    let choice = installed.trim()
+    if choice.is_empty() || choice == stamp { return "" }
+    let parts = choice.split("|")
+    if parts.len() != 2 || parts[1].len() > 20 || (std.num.parse_u64(parts[1]) ?? 0) == 0 { return "" }
+    parts[0].clone()
+}
+
+priv fn apply_installed_layout(mut lib: Library, installed: str) {
+    let choice = setup_choice(installed,lib.layout_stamp)
+    if choice != "classic" && choice != "modern" { return }
+    lib.classic = choice == "classic"
+    lib.layout_stamp = installed.trim()
+}
+
+priv fn apply_installed_theme(mut lib: Library, installed: str) {
+    let choice = setup_choice(installed,lib.theme_stamp)
+    if choice != "neutral" && choice != "blood" { return }
+    lib.neutral = choice == "neutral"
+    lib.chosen = true
+    lib.theme_stamp = installed.trim()
+}
+
+priv fn persist(mut a: App) needs { std.sys.Fs } {
+    a.save_failed = !save_text(a.file, std.json.encode(a.lib))
+}
+
+// Allocate names at confirmation time. Pending browser tickets do not reserve
+// a path until their destination is known. Never rename an existing file.
+priv fn available_name(lib: Library, folder: str, original: str) -> str needs { Disk } {
+    let name = next_name(folder, original)
+    let count: u64 = 0
+    while count < 10000 && !name.is_empty() {
+        let busy = for job in lib.jobs {
+            if job.state != "Choose folder" && job.folder == folder && job.state != "Finished" &&
+                std.text.ascii_lower_str(job.name) == std.text.ascii_lower_str(name) { break true }
+        } else { false }
+        if !busy && !exists(local_path(folder, name)) { return name }
+        count += 1
+        name = numbered(original, count)
+    }
+    ""
+}
+
+priv fn directory(folder: str) -> bool needs { Disk } {
+    if folder.is_empty() { return false }
+    let attrs = Disk.attributes(wide(folder))
+    attrs != std.u32.MAX && attrs & 16 != 0
+}
+
+priv fn enqueue(mut a: App, url: str, suggested: str) -> bool needs { Disk } {
+    let .Some(ep) = endpoint(url) else { return false }
+    let original = if suggested.is_empty() { suggested_name(ep.path) } else { suggested_name(suggested) }
+    enqueue_source(mut a,url,original,"",0)
+}
+
+priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u64) -> bool needs { Disk } {
+    if !directory(a.session_folder) { a.session_folder = "" }
+    let ask = a.session_folder.is_empty()
+    let folder = if ask { a.lib.folder.clone() } else { a.session_folder.clone() }
+    let name = if ask { original.clone() } else { available_name(a.lib, folder, original) }
+    if name.is_empty() { return false }
+    a.lib.jobs.push(Job { id: job_id(), url: url.clone(), name, folder, bt_id: bt_id.clone(), total,
+        state: if ask { "Choose folder" } else { "Queued" } })
+    a.view.filter = 0
+    a.view.select_new = true
+    true
+}
+
+// Session preferences never go into Library. Later parks just this file.
+// Already accepted tickets keep their own names when the folder is shared.
+priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
+    let d = save_dialog(a.view.w)
+    let raw = caption(Win.ctrl(d,190)).trim()
+    let requested = destination_name(raw)
+    let folder = destination_folder(raw,requested,a.lib.folder)
+    let remember = Win.send(Win.ctrl(d,192),0xf0,0,0) == 1
+    for i in 0..a.lib.jobs.len() {
+        if a.lib.jobs[i].state != "Choose folder" { continue }
+        let first = a.lib.jobs[i].id == a.view.prompt
+        if first && action == 193 {
+            let _ = a.lib.jobs.remove(i) ?? Job { id: 0, url: "", folder: "", name: "" }
+            return
+        }
+        let original = a.lib.jobs[i].name
+        if first {
+            if directory(raw) { folder = raw.clone()
+                requested = original.clone() }
+            if !directory(folder) { save_error(d,"Choose an existing folder")
+                return }
+            if requested.is_empty() || (requested != original && suggested_name(requested.replace("%","%25")) != requested) {
+                save_error(d,"Enter a valid file name")
+                return
+            }
+        }
+        let name = available_name(a.lib,folder,if first { requested } else { original })
+        if name.is_empty() {
+            if first { save_error(d,"Choose another folder") }
+            return
+        }
+        if first {
+            if Win.prop(d,wide("Override")) != 0 { a.lib.jobs[i].category = Win.number(Win.ctrl(d,197),-21) }
+            a.lib.jobs[i].description = caption(Win.ctrl(d,198)).trim().replace("\t"," ")
+        }
+        a.lib.jobs[i].name = move name
+        a.lib.jobs[i].folder = folder.clone()
+        a.lib.jobs[i].state = if first && action == 195 { "Paused" } else { "Queued" }
+        if !remember { return }
+        a.session_folder = folder.clone()
+    }
+}
+
+priv fn pause(mut job: Job, m: Meter) {
+    if job.state == "Downloading" {
+        job.state = "Pausing"
+        m.stop.store(true, .Release)
+    } else if job.state == "Queued" { job.state = "Paused" }
+}
+
+priv fn pause_all(mut a: App, m: Meter) {
+    for job in mut a.lib.jobs { pause(mut job, m) }
+}
+
+priv fn remove(mut lib: Library, index: u64) needs { Disk } {
+    let old = lib.jobs.remove(index) ?? Job { id: 0, url: "", folder: "", name: "" }
+    if old.id != 0 && old.state != "Finished" { discard_parts(old) }
+}
+
+priv fn row_action(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell } {
+    let index = selected(a.view)
+    if index >= a.lib.jobs.len() { return }
+    let w = a.view.w
+    let state = a.lib.jobs[index].state.clone()
+    if id != 117 {
+        if state == "Finished" && id == 123 {
+            reveal_file(w, a.lib.jobs[index])
+        } else if (state == "Paused" || state == "Failed") && id != 116 {
+            a.lib.jobs[index].state = "Queued"
+            a.lib.jobs[index].detail = ""
+            if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
+        } else if id != 115 { pause(mut a.lib.jobs[index], m) }
+    } else {
+        let name = a.lib.jobs[index].name.clone()
+        if state != "Finished" {
+            notice(w,2,a.lib.jobs[index].id,"Remove download?","$name\n\n${tr(w,"This will remove the queue entry and delete its partial download.")}","Remove")
+            return
+        }
+        if a.lib.jobs[index].id == a.active {
+            a.removing = true
+            pause(mut a.lib.jobs[index], m)
+        } else {
+            remove(mut a.lib, index)
+        }
+        Win.focus(Win.ctrl(w, 121))
+    }
+}
+
+priv fn act(mut a: App, id: u64, m: Meter) needs { Win, Disk, Shell, Gdi, Registry, Bridge, std.sys.Env, std.sys.Fs } {
+    let w = a.view.w
+    if notice_kind(w) != 0 && (id < 165 || id > 167) {
+        if id == 381 || id == 382 { decide(mut a,id == 381,m) }
+        return
+    }
+    if a.view.prompt != 0 && id != 191 && (id < 193 || id > 195) && (id < 165 || id > 167) && id != 132 && id < 4000 {
+        raise_save(w)
+        return
+    }
+    if a.view.page == 1 && (id < 165 || id > 167) && id != 203 && id != 204 { return }
+    if id >= 4000 && id < 4012 { choose_language(mut a,id-4000)
+        return }
+    if id == 341 || (desk(a.view) && ((id >= 301 && id <= 352) || (id >= 370 && id <= 374) ||
+        id == 168 || id == 170 || (id >= 162 && id <= 164))) {
+        desk_command(mut a,id,m)
+        return
+    }
+    if a.view.page == 5 && (id >= 220 && id <= 224) || a.view.page == 6 && (id == 231 || id == 232) {
+        queue_command(mut a, id, m)
+        return
+    }
+    if id == 161 || (id >= 200 && id <= 224) {
+        change_setting(mut a, id, m)
+        return
+    }
+    if a.view.page == 1 && (id < 165 || id > 167) { return }
+    if id >= 240 && id <= 251 {
+        if a.view.page != 0 || a.view.prompt != 0 { return }
+        if id == 240 { file_mode(mut a.view, !a.view.files) }
+        else if a.view.files {
+            if id == 250 { select_directory(mut a.view, a.lib) }
+            else if id == 251 && !a.view.location.is_empty() { view_folder(w, a.view.location) }
+            else if id <= 248 { a.view.category = id-241 }
+        }
+        return
+    }
+    match id {
+        2300 => { navigate(mut a.view, 6)
+            label(w, 233, batch_hint())
+            return }
+        169 | 162 | 163 | 164 | 168 => {
+            let rect = Rect {}
+            Win.bounds(Win.ctrl(w, if id == 163 { 163 } else { 161 }), mut rect)
+            let menu = if id == 169 { a.view.menu } else {
+                Win.submenu(a.view.menu, if id == 168 { 8 } else { id.to_i32() - 153 })
+            }
+            let command = if id == 163 { Win.track(menu, 0x10a, rect.right, rect.bottom, w, 0) }
+                else { Win.track(menu, 0x120, rect.left, rect.top, w, 0) }
+            if command != 0 { Win.post(w, 0x8001, command.to_u64(), 0) }
+            return
+        }
+        165 => { Win.show(w, 6)
+            return }
+        166 => { Win.show(w, if Win.zoom(w) != 0 { 9 } else { 3 })
+            return }
+        167 => { Win.post(w, 16, 0, 0)
+            return }
+        102 => view_folder(w, if a.session_folder.is_empty() { a.lib.folder } else { a.session_folder })
+        191 => {
+            if a.view.prompt == 0 { return }
+            let d = save_dialog(w)
+            let folder = browse(d)
+            if !folder.is_empty() {
+                let name = destination_name(caption(Win.ctrl(d,190)))
+                label(d,190,local_path(folder,name))
+            }
+            return
+        }
+        193 | 194 | 195 => {
+            if a.view.prompt == 0 { return }
+            confirm_folder(mut a,id)
+        }
+        101 | 137 => {
+            if a.view.prompt != 0 { raise_save(w)
+                return }
+            full_view(mut a.view)
+            file_mode(mut a.view, false)
+            if desk(a.view) {
+                a.view.bar = 1
+                label(w,337,"Add URL")
+                layout(a.view)
+            }
+            focus_link(w, id == 137)
+            return
+        }
+        138 => {
+            if a.view.prompt != 0 { return }
+            full_view(mut a.view)
+            if desk(a.view) {
+                a.view.bar = 2
+                label(w,337,"Find downloads by file name")
+                layout(a.view)
+            }
+            Win.focus(Win.ctrl(w, 130))
+            return
+        }
+        104 => { submit_link(mut a)
+            return }
+        130 => {
+            a.view.query = std.text.ascii_lower_str(caption(Win.ctrl(w, 130)).trim())
+            return
+        }
+        132 => { if a.view.page != 0 { navigate(mut a.view, 0) }
+            full_view(mut a.view)
+            return }
+        133 => { file_mode(mut a.view, false)
+            set_mode(mut a.view, true)
+            return }
+        135 => {
+            a.lib.courier = !a.lib.courier
+            flag(w,"Courier",a.lib.chosen && a.lib.courier)
+            if desk(a.view) { layout(a.view) }
+        }
+        136 => toggle_liquid(w, mut a.lib)
+        109 => {
+            if locale(w) == 0 { inform(w,"Blood Download Manager 0.6","Free and open source under the MIT license. Built in Blood for Windows.\n\nCtrl+N   Add URL       Ctrl+B   Add multiple links\nCtrl+F    Find               Ctrl+E   Browse files\nCtrl+,     Options          Del        Remove from list") }
+            else { inform(w,"Blood Download Manager 0.6","${tr(w,"Free and open source under the MIT license. Built in Blood for Windows.")}\n\nCtrl+N   ${tr(w,"Add URL")}       Ctrl+B   ${tr(w,"Add multiple links")}\nCtrl+F    ${tr(w,"Find")}       Ctrl+E   ${tr(w,"Files")}\nCtrl+,     ${tr(w,"Options")}       Del   ${tr(w,"Delete from list")}") }
+            return
+        }
+        119 => { connect_chrome(w)
+            return }
+        139 => {
+            notice(w,5,1,"Connect Firefox?","Allow the Blood extension to send direct file links to this app for your Windows account?","Connect")
+            return
+        }
+        141 | 144 | 148 | 156 | 172 => a.lib.limit = id - 140
+        150 => { Win.post(w, 16, 0, 0)
+            return }
+        115 | 116 | 117 | 123 => row_action(mut a, id, m)
+        106 => {
+            let folder = browse(w)
+            if !folder.is_empty() {
+                if !a.session_folder.is_empty() { a.session_folder = folder.clone() }
+                a.lib.folder = move folder
+            }
+        }
+        180 | 181 | 182 | 353 | 354 | 355 => {
+            if a.view.order != id {
+                a.view.order = id
+                a.view.reverse = false
+            } else if !a.view.reverse { a.view.reverse = true }
+            else { a.view.order = 0
+                a.view.reverse = false }
+            return
+        }
+        110 | 111 | 112 | 118 | 120 | 131 => {
+            file_mode(mut a.view, false)
+            if id == 110 || desk(a.view) { a.view.category = 0 }
+            if id == 110 { a.view.size_filter = 0 }
+            a.view.filter = match id { 118 => 3, 120 => 4, 131 => 5, _ => id - 110 }
+            return
+        }
+        113 => {
+            let running = false
+            for job in a.lib.jobs {
+                if job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" { running = true }
+            }
+            if running { pause_all(mut a, m) } else {
+                full_view(mut a.view)
+                if a.view.filter == 3 { a.view.filter = 0 }
+                for job in mut a.lib.jobs {
+                    if job.state == "Paused" { job.state = "Queued" }
+                }
+            }
+        }
+        114 => {
+            if desk(a.view) { desk_command(mut a,308,m)
+                return }
+            let i = a.lib.jobs.len()
+            while i > a.view.first_job {
+                i -= 1
+                if a.lib.jobs[i].state == "Finished" { remove(mut a.lib, i) }
+            }
+            Win.focus(Win.ctrl(w, 121))
+        }
+        _ => return
+    }
+    persist(mut a)
+}
+
+priv struct Work { job: Job, limit: u64 }
+
+@derive(Copy)
+priv struct Report { result: Outcome, elapsed: u64 }
+
+priv fn schedule(mut a: App, m: Meter, work: std.sync.Channel<Work>) needs { Native, Win, std.sys.Fs } {
+    if a.closing || a.active != 0 { return }
+    let priority = false
+    if a.next_job != 0 {
+        for candidate in a.lib.jobs {
+            if candidate.id == a.next_job && candidate.state == "Queued" { priority = true }
+        }
+    }
+    for job in mut a.lib.jobs {
+        if job.state != "Queued" || (priority && job.id != a.next_job) { continue }
+        a.next_job = 0
+        job.state = "Downloading"
+        a.active = job.id
+        reset(m)
+        m.limit_bps.store(a.lib.speed_kb * 1000, .Release)
+        a.last_tick = Native.ticks()
+        a.last_bytes = 0
+        a.sampled = false
+        a.view.samples.clear()
+        a.speed = 0
+        let _ = work.send(Work { job: job.clone(), limit: a.lib.limit })
+        let _ = Win.timer(a.view.w, 1, 200, 0)
+        break
+    }
+    if a.active != 0 { persist(mut a) }
+}
+
+priv fn refresh(mut a: App, m: Meter) needs { Win, Gdi } {
+    if notice_kind(a.view.w) != 0 { return }
+    if a.view.page != 0 { settings_content(a)
+        return }
+    a.view.transfer_note = if a.active != 0 { transfer_phase(a.view.w,m) } else { "" }
+    listing(mut a.view, a.lib, a.speed, a.active != 0, a.session_folder)
+    if desk(a.view) {
+        let w = a.view.w
+        let count = a.view.visible.len()
+        let total = a.lib.jobs.len()
+        let text = if count != total { "$count of $total downloads" } else if count == 1 { "1 download" } else { "$count downloads" }
+        label(w,125,if locale(w) == 0 { text } else if count == total { "$count ${tr(w,"Downloads")}" } else { "$count / $total ${tr(w,"Downloads")}" })
+        let i = selected(a.view)
+        if a.save_failed { label(w,124,"Could not save the queue") }
+        else if a.view.prompt != 0 { label(w,124,"Waiting for folder") }
+        else if a.active != 0 { desk_status(w,a.speed,a.view.transfer_note) }
+        else if i < total && a.lib.jobs[i].state == "Failed" { label(w,124,a.lib.jobs[i].detail) }
+        else if !a.view.query.is_empty() { label(w,124,if locale(w) == 0 { "Search: ${a.view.query}   ·   Esc to clear" } else { "${tr(w,"Search")}: ${a.view.query}   ·   Esc" }) }
+        else { label(w,124,"") }
+        return
+    }
+    let queued: u64 = 0
+    let paused: u64 = 0
+    let finished: u64 = 0
+    let failed: u64 = 0
+    let stopping = false
+    let level: u64 = 0
+    let index = selected(a.view)
+    if a.active == 0 {
+        let note = if index < a.lib.jobs.len() { a.lib.jobs[index].detail.clone() } else { "" }
+        label(a.view.w, 124, note)
+    }
+    for i in a.view.first_job..a.lib.jobs.len() {
+        let job = a.lib.jobs[i]
+        if job.id == a.active {
+            live_details(a.view, job, m)
+            level = progress(job.done, job.total)
+        }
+        match job.state {
+            "Queued" => queued += 1
+            "Paused" => { if a.active == 0 && (paused == 0 || index == i) { level = progress(job.done, job.total) }
+                paused += 1 }
+            "Finished" => finished += 1
+            "Failed" => failed += 1
+            "Pausing" => stopping = true
+            _ => {}
+        }
+    }
+    let status = "Ready"
+    if a.save_failed { status = "Could not save the queue" }
+    else if stopping { status = "Pausing…" }
+    else if a.active != 0 {
+        status = if queued > 0 { "Downloading  ·  $queued queued" } else { "Downloading" }
+    } else if a.view.prompt != 0 { status = "Waiting for folder" }
+    else if a.view.files {
+        status = if index < a.lib.jobs.len() { "Selected" } else { "Files" }
+        let path = if index < a.lib.jobs.len() { local_path(a.lib.jobs[index].folder, a.lib.jobs[index].name) } else { "" }
+        label(a.view.w, 124, path)
+    }
+    else if failed > 0 { status = "$failed failed" }
+    else if paused > 0 { status = "$paused paused" }
+    else if finished > 0 { status = "$finished finished" }
+    if locale(a.view.w) != 0 {
+        if status.ends_with(" queued") { status = "${tr(a.view.w,"Downloading")} · $queued ${tr(a.view.w,"Queued")}" }
+        else if status.ends_with(" failed") { status = "$failed ${tr(a.view.w,"Failed")}" }
+        else if status.ends_with(" paused") { status = "$paused ${tr(a.view.w,"Paused")}" }
+        else if status.ends_with(" finished") { status = "$finished ${tr(a.view.w,"Finished")}" }
+    }
+    label(a.view.w, 125, status)
+    let pose: u64 = if a.active != 0 { 1 } else if paused > 0 { 2 } else if finished > 0 && failed == 0 { 3 } else { 0 }
+    courier_state(mut a.view, pose, level, liquid_enabled(a.view.w, a.lib))
+}
+
+priv fn tick(mut a: App, m: Meter, results: std.sync.Channel<Report>) needs { Native, Win, Disk, std.sys.Fs } {
+    if a.active == 0 { return }
+    let verdict = results.try_recv()
+    let done = m.done.load(.Acquire)
+    let total = m.total.load(.Acquire)
+    let now = Native.ticks()
+    let prior = std.num.max(a.last_bytes, m.reused.load(.Acquire))
+    if now > a.last_tick && done >= prior {
+        let sample = (done - prior) * 1000 / (now - a.last_tick)
+        a.speed = if !a.sampled { sample } else { (a.speed * 2 + sample) / 3 }
+        a.sampled = true
+    }
+    a.last_bytes = done
+    a.last_tick = now
+    for i in 0..a.lib.jobs.len() {
+        if a.lib.jobs[i].id != a.active { continue }
+        if m.lanes.load(.Acquire) > 0 {
+            a.lib.jobs[i].done = done
+            a.lib.jobs[i].total = total
+            a.lib.jobs[i].peers = m.peers.load(.Acquire)
+            a.lib.jobs[i].upload = m.upload.load(.Acquire)
+        }
+        if verdict is .Ok(report) {
+            let result = report.result
+            if m.lanes.load(.Acquire) > 0 {
+                if m.reused.load(.Acquire) == 0 { a.lib.jobs[i].elapsed_ms = 0 }
+                a.lib.jobs[i].elapsed_ms += report.elapsed
+            }
+            a.active = 0
+            a.speed = 0
+            a.sampled = false
+            Win.stop_timer(a.view.w, 1)
+            if a.removing {
+                remove(mut a.lib, i)
+                a.removing = false
+            } else if result == .Complete {
+                if a.lib.sound { Win.chime(64) }
+                a.lib.jobs[i].state = "Finished"
+                a.lib.jobs[i].total = done
+                a.lib.jobs[i].detail = "Average ${average_speed(a.lib.jobs[i])}   ·   ${duration(a.lib.jobs[i].elapsed_ms)}"
+                a.lib.jobs[i].url = ""
+            } else if result == .Paused {
+                a.lib.jobs[i].state = "Paused"
+                if a.lib.jobs[i].bt_id.is_empty() && !exists(journal_path(a.lib.jobs[i])) {
+                    a.lib.jobs[i].done = 0
+                    a.lib.jobs[i].total = 0
+                    a.lib.jobs[i].detail = "This server restarts downloads from the beginning."
+                }
+            } else {
+                a.lib.jobs[i].state = "Failed"
+                a.lib.jobs[i].detail = reason(result)
+            }
+            persist(mut a)
+        } else {
+            update_progress(mut a.view, i, a.lib.jobs[i], a.speed, m, liquid_enabled(a.view.w, a.lib))
+        }
+        break
+    }
+}
+
+priv fn worker(w: u64, work: std.sync.Channel<Work>, results: std.sync.Channel<Report>, m: Meter)
+    needs { Native, Http, Events, Disk, std.sys.Fs, std.tasks.Tasks } {
+    let t = Transport {}
+    defer close_transport(t)
+    while true {
+        let entry = try work.recv()
+        let .Ok(job) = move entry else { break }
+        let start = std.perf.now_ns()
+        let result = download(mut t, job.job, m, job.limit)
+        let elapsed = std.num.max(1u64, (std.perf.now_ns() - start) / 1000000)
+        let _ = results.send(Report { result, elapsed })
+        // Do not make a queue of small files wait for a 200 ms repaint timer.
+        Native.post(w, 0x8005, job.job.id, 0)
+    }
+}

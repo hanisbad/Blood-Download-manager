@@ -1,0 +1,460 @@
+namespace blooddm
+
+// WinHTTP owns the network threads. Each callback posts just a handle, a
+// status code and a count. A single Blood task owns the buffers and journal.
+// No Blood heap address crosses threads as callback context.
+@repr(C)
+@derive(Copy)
+priv struct Word { value: u64 = 0 }
+
+priv shareable extern service Events {
+    @c_symbol("bdm_notify")
+    fn callback() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> ()>
+    fn on(h: u64, callback: u64, flags: u32, reserved: u64) -> u64 = "WinHttpSetStatusCallback"
+    fn port(file: u64, existing: u64, key: u64, count: u32) -> u64 = "CreateIoCompletionPort"
+    fn post(port: u64, count: u32, key: u64, info: u64) = "PostQueuedCompletionStatus"
+    fn wait(port: u64, mut bytes: Count, mut key: Word, mut op: Word, ms: u32) -> i32 = "GetQueuedCompletionStatus"
+    fn read(r: u64, @ptr mut buf: [u8], n: u32, reserved: u64) -> i32 = "WinHttpReadData"
+    fn read_pages(r: u64, addr: u64, n: u32, reserved: u64, flags: u64, size: u32, props: u64) -> u32 = "WinHttpReadDataEx"
+    fn read_block(r: u64, @ptr mut buf: [u8], n: u32, reserved: u64, flags: u64, size: u32, props: u64) -> u32 = "WinHttpReadDataEx"
+    fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn context(r: u64, key: u32, data: Word, size: u32) -> i32 = "WinHttpSetOption"
+}
+
+@c_fn("bdm_notify")
+pub fn notify(_h: u64, context: u64, status: u32, _data: u64, count: u32) needs { Events } {
+    // Handles can be recycled before their final message leaves the queue.
+    // The low six bits identify a slot until its HANDLE_CLOSING is drained.
+    if context != 0 { Events.post(context >> 6, count, context & 63, status.to_u64()) }
+}
+
+priv struct Slot {
+    handle: u64 = 0
+    key: u64
+    since: u64 = 0
+    arrived: u64 = 0
+    replacements: u64 = 0
+    quick_retries: u64 = 0
+    last_break: u64 = 0
+    body_limit: u64 = 0
+    expected_end: u64 = 0
+    closing: bool = false
+    blocks: bool
+    retries: u64 = 0
+    retry: bool = false
+    cooldown: u64 = 0
+    block: u64 = 65536
+    issued: u64 = 0
+    buf: Vec<u8>
+    io: Direct = Direct {}
+}
+
+// Keep the native heap bounded while giving large transfers enough receive
+// room to avoid turning every range into many tiny callbacks.
+priv fn buffer_size(size: u64, width: u64) -> u64 {
+    if width <= 1 || size <= 67108864 { return 131072 }
+    if size <= 1073741824 { return 262144 }
+    std.num.min(524288u64, 8388608 / width)
+}
+
+// With FILL_BUFFER the first read otherwise hides up to 512 KiB per lane.
+// Small reads keep slow lanes responsive. Grow quickly on fast connections.
+priv fn next_read(current: u64, cap: u64, elapsed: u64) -> u64 {
+    if elapsed < 50 { return std.num.min(cap, current * 2) }
+    if elapsed > 250 { return std.num.max(16384u64, current / 2) }
+    current
+}
+
+priv fn starting_lanes(size: u64, width: u64, setup_ms: u64, capped: bool) -> u64 {
+    if capped { return std.num.min(width, 4) }
+    if size >= 8388608 && setup_ms >= 500 { return 1 }
+    if size >= 8388608 { return std.num.min(width,8) }
+    std.num.min(width, 4)
+}
+
+priv fn retry_backoff(attempt: u64) -> u64 {
+    let n = std.num.min(attempt, 5u64)
+    let base = 100u64 << n
+    std.num.min(5000u64, base + ((attempt * 37) % 97))
+}
+
+priv fn start_range(src: Source, conn: u64, port: u64, j: Journal, span: Span, mut slot: Slot) -> Outcome
+    needs { Http, Events } {
+    let context = (port << 6) | slot.key
+    let pos = aligned_at(src.size,src.count,span.head,src.aligned) + j.written[span.head]
+    slot.expected_end = aligned_at(src.size,src.count,span.end,src.aligned)
+    if slot.body_limit != 0 && slot.expected_end - pos > slot.body_limit {
+        slot.expected_end = pos + slot.body_limit
+    }
+    let stop = slot.expected_end - 1
+    let r = begin_request(conn, src.ep, context)
+    if r == 0 { return .Network }
+    slot.since = 0
+    slot.arrived = 0
+    slot.handle = r
+    slot.closing = false
+    slot.retry = false
+    let conditional = if src.tag.is_empty() { "" } else { "If-Range: ${src.tag}\r\n" }
+    let headers = wide("Accept-Encoding: identity\r\nRange: bytes=$pos-$stop\r\n$conditional")
+    if Http.send(r, headers, (headers.len() - 1).to_u32(), 0, 0, 0, context) == 0 {
+        // From here on the slot owns the handle and retires it exactly once.
+        return .Network
+    }
+    .Complete
+}
+
+priv fn check_range(src: Source, r: u64, pos: u64, end: u64) -> Outcome needs { Http } {
+    let code = status_code(r)
+    if code == 200 || code == 416 { return .Changed }
+    if code == 429 || code == 503 { return .Network }
+    if code == 408 || code >= 500 { return .Network }
+    if code != 206 { return .HttpStatus(code) }
+    let size = content_size(r)
+    let stop = end - 1
+    if !plain(r) || header(r, 53) != "bytes $pos-$stop/${src.size}" ||
+        (size != std.u64.MAX && size != end - pos) || (!src.tag.is_empty() && validator(r) != src.tag) {
+        return .Changed
+    }
+    .Complete
+}
+
+priv fn retire(mut slot: Slot) needs { Http } {
+    if slot.handle != 0 && !slot.closing {
+        slot.closing = true
+        Http.close(slot.handle)
+    }
+}
+
+// Estimate progress from completed reads, never from the number of sockets.
+// When other workers are consistently moving data at least five times faster,
+// give a slow request a bounded chance on a fresh connection. Retire the old
+// handle and drain its disk operation before requesting its unwritten suffix.
+priv fn slow_lanes(mut slots: Vec<Slot>, now: u64, setup: u64, mut budget: u64, mut best: u64, m: Meter)
+    needs { Http } {
+    let window = std.num.max(300u64,setup*3)
+    for slot in slots {
+        if slot.handle == 0 || slot.since == 0 || now < slot.since+window { continue }
+        let elapsed = now-slot.since
+        if slot.arrived >= 524288 { best = std.num.max(best,slot.arrived/elapsed) }
+    }
+    if best < 256 { return }
+    for slot in mut slots {
+        if budget == 0 { break }
+        if slot.handle == 0 || slot.closing || slot.since == 0 || now < slot.since+window ||
+            slot.replacements >= 3 || slot.retries > 0 || slot.block >= 1048576 { continue }
+        let elapsed = now-slot.since
+        if slot.arrived/elapsed < best/5 && best*elapsed > slot.arrived+524288 {
+            budget -= 1
+            slot.replacements += 1
+            slot.retry = true
+            slot.block = 65536
+            let _ = m.retries.fetch_add(1,.Relaxed)
+            retire(mut slot)
+        }
+    }
+}
+
+priv fn advance(src: Source, mut slot: Slot, mut span: Span, mut j: Journal, status: u64, bytes: u64, m: Meter, mut clock: Pacer) -> Outcome
+    needs { Events, Http, Disk, Native } {
+    let capacity = if src.direct { slot.io.capacity } else { slot.buf.len() }
+    let i = span.head
+    let start = aligned_at(src.size,src.count,i,src.aligned)
+    let end = aligned_at(src.size,src.count,i + 1,src.aligned)
+    let pos = start + j.written[i]
+    let r = slot.handle
+    match status {
+        0x400000 => {
+            if Http.receive(r, 0) == 0 { return .Network }
+            return .Complete
+        }
+        0x20000 => {
+            let protocol = protocol_used(r)
+            if protocol != 0 { m.protocol.store(protocol.to_u64(), .Release) }
+            slot.since = Native.ticks()
+            slot.arrived = 0
+            let verdict = check_range(src, r, pos, slot.expected_end)
+            if verdict != .Complete { return verdict }
+        }
+        0x80000 => {
+            if bytes == 0 { return .Network }
+            if bytes > capacity || bytes > end - pos { return .Changed }
+            if slot.blocks && slot.issued != 0 {
+                let elapsed = (std.perf.now_ns() - slot.issued)/1000000
+                slot.block = if bytes >= 262144 && elapsed < 6 { capacity }
+                    else { next_read(slot.block, capacity, elapsed) }
+            }
+            if !pace(mut clock, m, bytes) { return .Paused }
+            let began = std.perf.now_ns()
+            if src.direct {
+                // The only short unaligned read allowed is the actual file tail.
+                if bytes%4096 != 0 && pos+bytes != src.size { return .Network }
+                if !submit_write(src.file,mut slot.io,pos,bytes,i) { return .Storage }
+            } else {
+                if !write_at(src.file,slot.buf[0..bytes],pos) { return .Storage }
+                record_bytes(mut j,i,bytes,m)
+            }
+            let _ = m.disk_ns.fetch_add(std.perf.now_ns()-began,.Relaxed)
+            slot.arrived += bytes
+            pos += bytes
+        }
+        0 => {}
+        0x200000 => return .Network
+        _ => return .Complete
+    }
+    if pos == end {
+        span.head += 1
+        slot.retries = 0
+        if span.head >= span.end {
+            retire(mut slot)
+            return .Complete
+        }
+        end = aligned_at(src.size,src.count,span.head+1,src.aligned)
+    }
+    // A learned response boundary can fall inside a journal entry. Retain
+    // ownership and wait for its pending write before requesting the suffix.
+    if pos == slot.expected_end {
+        slot.retry = true
+        slot.retries = 0
+        retire(mut slot)
+        return .Complete
+    }
+    end = std.num.min(end,slot.expected_end)
+    if src.direct && slot.io.pending != 0 && !slot.io.dual {
+        slot.io.continue_read = true
+        slot.io.waiting = true
+        slot.io.ready_bytes = 0
+        return .Complete
+    }
+    let block = if slot.blocks { std.num.min(capacity,slot.block) } else { capacity }
+    let want = read_size(m, std.num.min(block, end - pos))
+    if slot.blocks { slot.issued = std.perf.now_ns() }
+    if src.direct {
+        let n = std.num.min(end-pos,std.num.min(block,std.num.max(4096u64,want-want%4096)))
+        if want == end-pos { n = want }
+        let code = Events.read_pages(r,incoming(slot.io),n.to_u32(),0,1,0,0)
+        if code != 0 && code != 997 { return .Network }
+    } else if !read_async(r, mut slot.buf.items.slice_mut(0, want), want, slot.blocks) { return .Network }
+    .Complete
+}
+
+// Do not reuse a buffer, free the port, or replace an HINTERNET until the
+// final HANDLE_CLOSING notification. This also makes cancellation safe when
+// another read was pending on a slow connection.
+priv fn pump(mut wire: Wire, src: Source, m: Meter, width: u64, mut j: Journal, mut clock: Pacer) -> Outcome
+    needs { Http, Events, Native, Disk, std.sys.Fs } {
+    let conn = wire.conn
+    let port = wire.port
+    let blocks = Events.symbol(Events.module(wide("winhttp.dll")), c"WinHttpReadDataEx") != 0
+    // Post disk completions to the same port as the network. Key 64 is
+    // outside the six bits reserved for an HTTP slot. Never wait for one
+    // lane's disk while another lane can already accept its next read.
+    if src.direct && Events.port(src.file,port,64,1) == 0 { return .Storage }
+    let slots: Vec<Slot> = []
+    let initial = std.num.min(width, std.num.max(src.initial_hint, starting_lanes(src.size, width, src.setup_ms, m.limit_bps.load(.Acquire) != 0)))
+    let receive_size = if src.direct { if width == 1 { 8388608u64 } else { direct_capacity(src.size,0) } } else { buffer_size(src.size,width) }
+    // Keep slot addresses stable. Allocate the receive buffer only when
+    // its worker actually gets a range, and reuse it until the last close.
+    for i in 0..width {
+        let block = if src.direct && src.setup_ms < 120 { std.num.min(262144u64,receive_size) }
+            else { std.num.min(receive_size, src.block_hint) }
+        slots.push(Slot { key: i, blocks, block, buf: [] })
+    }
+    let active_limit = initial
+    let wake: u64 = 0
+    let embargo: u64 = 0
+    let throttled = false
+    let plan = plan_ranges(j, width, wire.initial != 0)
+    spread_first(mut plan,initial)
+    let last_flush = Native.ticks()
+    let began_at = last_flush
+    let previous = m.done.load(.Acquire)
+    let ramp = ramp_at(last_flush, src.setup_ms, previous)
+    // Give the first pipeline one full block to settle. Opening many more
+    // sockets at the first timer tick can make a busy SSD slower.
+    if initial >= 8 && src.size >= 268435456 { ramp.check_at = std.num.max(ramp.check_at,last_flush+250) }
+    let check_speed = last_flush + 320
+    let budget = std.num.min(12u64, width)
+    let fastest: u64 = 0
+    let result = Outcome.Complete
+    let key = Word {}
+    let status = Word {}
+    let used = Count {}
+    let refill = true
+    let open: u64 = 0
+    if wire.initial != 0 {
+        // The first response already covers the file. Keep reading it and
+        // retire it only once it reaches its (possibly shortened) span.
+        if !claim_span(mut plan, 0) { return .Changed }
+        slots[0].since = last_flush
+        slots[0].handle = wire.initial
+        slots[0].expected_end = src.size
+        wire.initial = 0
+        if !src.direct { slots[0].buf = Vec.filled<u8>(receive_size,0) }
+        if src.direct && !prepare_direct(mut slots[0].io,receive_size) { result = .Storage }
+        else { result = advance(src, mut slots[0], mut plan.live[0], mut j, 0, 0, m, mut clock) }
+    }
+    while true {
+        if result == .Complete && m.stop.load(.Acquire) { result = .Paused }
+        let now = Native.ticks()
+        if wake != 0 && now >= wake { refill = true }
+        if !throttled && budget != 0 && result == .Complete && now >= check_speed &&
+            m.limit_bps.load(.Acquire) == 0 && src.size >= 8388608 {
+            check_speed = now + 300
+            slow_lanes(mut slots,now,src.setup_ms,mut budget,mut fastest,m)
+        }
+        if !throttled && result == .Complete && active_limit < width && now >= ramp.check_at && spare_work(plan) {
+            let blocked = m.limit_bps.load(.Acquire) != 0
+            for slot in slots {
+                if slot.retries != 0 { blocked = true
+                    break }
+            }
+            if m.done.load(.Acquire)-previous < (now-began_at)*131072 && grow(mut ramp, now, m.done.load(.Acquire), src.size, active_limit, blocked) {
+                active_limit = std.num.min(width, active_limit * 2)
+                refill = true
+            }
+        }
+        if refill || result != .Complete {
+            refill = false
+            wake = 0
+            open = 0
+            for slot in mut slots {
+                if result != .Complete { retire(mut slot) }
+                if slot.handle != 0 || slot.io.pending != 0 { open += 1 }
+            }
+            if result == .Complete {
+                // Retry owned tickets first, even if a 429 reduced the cap.
+                // Waiting tickets are never reassigned to another writer.
+                for pass in 0..2 {
+                    for slot in mut slots {
+                        if open >= active_limit || result != .Complete { break }
+                        if slot.handle != 0 || slot.io.pending != 0 || slot.retry != (pass == 0) { continue }
+                        if !slot.retry && !spare_work(plan) { break }
+                        let ready = std.num.max(embargo, slot.cooldown)
+                        if now < ready {
+                            wake = if wake == 0 { ready } else { std.num.min(wake, ready) }
+                            continue
+                        }
+                        slot.cooldown = 0
+                        if !slot.retry {
+                            if !claim_span(mut plan, slot.key) { break }
+                            slot.retries = 0
+                            slot.last_break = 0
+                        }
+                        if src.direct && !prepare_direct(mut slot.io,if width == 1 { receive_size } else { direct_capacity(src.size,slot.key) }) { result = .Storage
+                            break }
+                        if !src.direct && slot.buf.is_empty() { slot.buf = Vec.filled<u8>(receive_size, 0) }
+                        let started = start_range(src, conn, port, j, plan.live[slot.key], mut slot)
+                        if started != .Complete {
+                            retire(mut slot)
+                            if slot.retries < 4 {
+                                let _ = m.retries.fetch_add(1, .Relaxed)
+                                slot.retries += 1
+                                slot.retry = true
+                                slot.cooldown = Native.ticks() + retry_backoff(slot.retries)
+                                wake = if wake == 0 { slot.cooldown } else { std.num.min(wake, slot.cooldown) }
+                            } else { result = started }
+                        }
+                        if slot.handle != 0 { open += 1 }
+                    }
+                }
+            }
+            if open == 0 {
+                if result == .Complete && wake != 0 { rest(m, wake - std.num.min(wake, Native.ticks()))
+                    refill = true
+                    continue }
+                break
+            }
+            m.lanes.store(open, .Release)
+            if open > m.peak.load(.Relaxed) { m.peak.store(open, .Release) }
+        }
+        status.value = 0
+        let success = Events.wait(port, mut used, mut key, mut status, 50) != 0
+        if !success && status.value == 0 { continue }
+        let disk = key.value == 64
+        for slot in mut slots {
+            let message = status.value
+            let bytes = used.value.to_u64()
+            if disk {
+                if slot.io.base_address != status.value { continue }
+                if !complete_write(mut slot.io,mut j,m,bytes,success) { result = .Storage }
+                if slot.handle == 0 {
+                    refill = true
+                    break
+                }
+                if !slot.io.waiting { break }
+                slot.io.waiting = false
+                bytes = slot.io.ready_bytes
+                message = if slot.io.continue_read { 0 } else { 0x80000 }
+                slot.io.continue_read = false
+            } else if slot.handle == 0 || slot.key != key.value { continue }
+            if message == 0x800 {
+                slot.handle = 0
+                slot.io.waiting = false
+                refill = true
+            } else if !slot.closing && result == .Complete {
+                if message == 0x80000 && slot.io.pending != 0 {
+                    slot.io.waiting = true
+                    slot.io.ready_bytes = bytes
+                    break
+                }
+                let verdict = advance(src, mut slot, mut plan.live[slot.key], mut j, message, bytes, m, mut clock)
+                if verdict == .Network && !src.identity.is_empty() && slot.retries < 4 {
+                    // A broken body after sustained progress can resume at its
+                    // last completed write immediately. Never skip Retry-After.
+                    // A dropped read can hide part of the last receive buffer.
+                    // After two similar breaks ask for the smaller verified
+                    // prefix. Never infer a limit from a header failure.
+                    if message != 0x20000 && slot.since != 0 {
+                        let cut = slot.arrived - slot.arrived%65536
+                        let shorter = std.num.min(cut,slot.last_break)
+                        let longer = std.num.max(cut,slot.last_break)
+                        if shorter != 0 && longer - shorter <= shorter / 2 {
+                            slot.body_limit = shorter
+                        }
+                        slot.last_break = cut
+                        if cut == 0 { slot.block = 16384 }
+                        else { slot.block = std.num.min(slot.block, cut) }
+                    }
+                    let delay = if message == 0x20000 { retry_delay(slot.handle, slot.retries) }
+                        else if slot.since != 0 && slot.arrived >= 65536 && slot.quick_retries < 3 {
+                            slot.quick_retries += 1
+                            0u64
+                        } else { retry_backoff(slot.retries) }
+                    let _ = m.retries.fetch_add(1, .Relaxed)
+                    slot.retries += 1
+                    slot.retry = true
+                    slot.cooldown = Native.ticks() + delay
+                    if message == 0x200000 && slot.arrived == 0 && active_limit > 1 {
+                        active_limit = std.num.max(1u64, active_limit / 2)
+                        throttled = true
+                    }
+                    if message == 0x20000 {
+                        let code = status_code(slot.handle)
+                        if code == 429 || code == 503 {
+                            // Stop issuing fresh tickets until the server allows it.
+                            if !throttled || Native.ticks() >= embargo {
+                                active_limit = std.num.max(1u64, active_limit / 2)
+                            }
+                            throttled = true
+                            m.backoff.store(true, .Release)
+                            embargo = std.num.max(embargo, slot.cooldown)
+                        }
+                    }
+                    retire(mut slot)
+                    refill = true
+                } else if verdict != .Complete { result = verdict }
+            }
+            break
+        }
+        let flushed = Native.ticks()
+        if flushed >= last_flush + 2000 && result == .Complete && !src.identity.is_empty() {
+            last_flush = flushed
+            if Disk.flush(src.file) != 0 { let _ = save_text(src.path, std.json.encode(j)) }
+        }
+    }
+    if src.direct {
+        for slot in slots { release_direct(slot.io) }
+    }
+    result
+}

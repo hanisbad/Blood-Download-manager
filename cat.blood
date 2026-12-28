@@ -1,0 +1,40 @@
+namespace blooddm
+
+// Both poses share the reservoir at x=108..145, y=17..62 in cat.svg.
+// Clip only the transparent water layer so the sidebar stays visible.
+priv fn paint_cat(dc: u64, item: DrawItem) needs { Win, Gdi } {
+    let w = Win.parent(item.window)
+    let width = item.right
+    let h = item.bottom
+    let level = Win.number(item.window, -21)
+    let pose = level / 100000
+    let phase = ((level % 100000) / 1001).to_i32()
+    let portion = if pose == 3 { 1000 } else { (level % 100000 % 1001).to_i32() }
+    let cat = cat_index()
+    paint_art(dc, w, if pose >= 2 { cat + 1 } else { cat }, 0, 0, width, h)
+    if portion == 0 { return }
+    if portion == 1000 {
+        paint_art(dc, w, cat + 2, 0, 0, width, h)
+        return
+    }
+    let left = width * 106 / 160
+    let right = width * 147 / 160
+    let surface = h * (62000 - 45 * portion) / 112000
+    let depth = if pose == 1 { std.num.min(100, std.num.min(portion, 1000 - portion)) } else { 0 }
+    let coords = Vec.filled<i32>(38, 0)
+    for i in 0..17 {
+        let x = i.to_i32()
+        coords[2*i] = left + (right - left)*x/16
+        coords[2*i+1] = surface + crest(phase + 2*x) * h * depth / 358400
+    }
+    coords[34] = right
+    coords[35] = h
+    coords[36] = left
+    coords[37] = h
+    let clip_shape = Gdi.polygon(coords, 19, 1)
+    if clip_shape == 0 { return }
+    Gdi.clip(dc, clip_shape)
+    paint_art(dc, w, cat + 2, 0, 0, width, h)
+    Gdi.clip(dc, 0)
+    Gdi.delete(clip_shape)
+}

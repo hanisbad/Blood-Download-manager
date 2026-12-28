@@ -1,0 +1,190 @@
+namespace blooddm
+
+priv struct Endpoint {
+    host: str
+    port: u16
+    path: str
+    secure: bool
+}
+
+// Keep the escaped path and query intact, including any signed parameters.
+priv fn endpoint(url: str) -> Option<Endpoint> {
+    if url.len() > 16384 || url.contains("\\") { return .None }
+    for c in url.chars() {
+        if c < 32 || c == 127 { return .None }
+    }
+    let parts = url.split("://")
+    if parts.len() < 2 { return .None }
+    let scheme = std.text.ascii_lower_str(parts[0])
+    let secure = scheme == "https"
+    if !secure && scheme != "http" { return .None }
+    let rest = url[scheme.len() + 3..url.len()]
+    let end = rest.find("#") ?? rest.len()
+    let cut = std.num.min(end, std.num.min(rest.find("/") ?? end, rest.find("?") ?? end))
+    let authority = rest[0..cut]
+    if cut == 0 || authority.contains("@") || authority.contains(" ") || authority.contains("%") { return .None }
+    let host = ""
+    let suffix = ""
+    if authority.starts_with("[") {
+        let n = authority.find("]") ?? 0
+        if n <= 1 { return .None }
+        host = authority[0..n + 1].clone()
+        suffix = authority[n + 1..cut].clone()
+    } else {
+        let n = authority.find(":") ?? cut
+        host = authority[0..n].clone()
+        suffix = authority[n..cut].clone()
+    }
+    if host.is_empty() { return .None }
+    let port: u64 = if secure { 443 } else { 80 }
+    if !suffix.is_empty() {
+        if !suffix.starts_with(":") { return .None }
+        port = std.num.parse_u64(suffix[1..suffix.len()]) ?? 0
+        if port < 1 || port > 65535 { return .None }
+    }
+    let path = rest[cut..end].clone()
+    if !path.starts_with("/") { path = "/$path" }
+    .Some(Endpoint { host, port: port.to_u16(), path, secure })
+}
+
+priv fn suggested_name(path: str) -> str {
+    let clean = path.split("?")
+    let segments = clean[0].split("/")
+    let raw = segments[segments.len() - 1]
+    let name = ""
+    std.enc.push_percent_decode_lossy(mut name, raw)
+    name = name.trim()
+    let out = ""
+    for c in name.chars() {
+        if c < 32 || c == 127 || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) ||
+            c == 34 || c == 42 || c == 47 || c == 58 || c == 60 || c == 62 || c == 63 || c == 92 || c == 124 {
+            out.push("_")
+        } else {
+            std.text.push_char(mut out, c)
+        }
+        if out.len() >= 160 { break }
+    }
+    while out.ends_with(".") || out.ends_with(" ") {
+        out = out[0..out.len() - 1].clone()
+    }
+    if out.is_empty() { return "download" }
+    let stems = out.split(".")
+    let stem = std.text.ascii_lower_str(stems[0].trim())
+    let device = false
+    if (stem.starts_with("com") || stem.starts_with("lpt")) && stem.len() > 3 {
+        let n = stem[3..stem.len()]
+        device = (n.len() == 1 && n.byte(0) >= 48 && n.byte(0) <= 57) || n == "¹" || n == "²" || n == "³"
+    }
+    if device || stem == "con" || stem == "nul" || stem == "prn" || stem == "aux" ||
+        stem == "conin$$" || stem == "conout$$" {
+        return "_$out"
+    }
+    out
+}
+
+priv fn numbered(name: str, n: u64) -> str {
+    if n == 0 { return name.clone() }
+    let dot: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == 46 { dot = i }
+    }
+    if dot == 0 { return "$name ($n)" }
+    let stem = name[0..dot]
+    let ext = name[dot..name.len()]
+    "$stem ($n)$ext"
+}
+
+priv fn amount(n: u64) -> str {
+    let units: Vec<str> = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
+    let unit: u64 = 0
+    let divisor: u64 = 1
+    while n / divisor >= 1000 {
+        divisor *= 1000
+        unit += 1
+    }
+    let major = n / divisor
+    let minor = (n % divisor) * 10 / divisor
+    let label = units[unit]
+    if minor == 0 || major >= 100 { "$major $label" } else { "$major.$minor $label" }
+}
+
+priv fn remaining(seconds: u64) -> str {
+    if seconds < 60 { return "$seconds sec left" }
+    if seconds < 3600 { return "${seconds / 60} min left" }
+    "${seconds / 3600} hr ${seconds / 60 % 60} min left"
+}
+
+// A queue entry owns one unpredictable, private staging name. Only the final
+// move makes a file visible under its intended name.
+@derive(std.Json)
+priv struct Job {
+    id: u64
+    url: str
+    folder: str
+    name: str
+    // Optional lower-case SHA-256 supplied by an explicit CLI caller. Browser
+    // handoff and the normal UI leave this empty so verification stays free.
+    sha256: str = ""
+    bt_id: str = ""
+    peers: u64 = 0
+    upload: u64 = 0
+    favicon: str = ""
+    category: u64 = 0
+    description: str = ""
+    state: str = "Queued"
+    detail: str = ""
+    done: u64 = 0
+    total: u64 = 0
+    // Wall time spent transferring, including setup and the last disk flush.
+    elapsed_ms: u64 = 0
+}
+
+priv fn average_speed(job: Job) -> str {
+    if job.elapsed_ms == 0 || job.done == 0 { return "—" }
+    let rate = (job.done.to_f64() * 1000.0 / job.elapsed_ms.to_f64()).to_u64()
+    "${amount(rate)}/s"
+}
+
+priv fn duration(ms: u64) -> str {
+    if ms < 1000 { return "$ms ms" }
+    if ms < 60000 { return "${ms / 1000}.${ms % 1000 / 100} sec" }
+    "${ms / 60000} min ${ms % 60000 / 1000} sec"
+}
+
+priv fn local_path(dir: str, name: str) -> str {
+    if dir.ends_with("\\") || dir.ends_with("/") { "$dir$name" } else { "$dir\\$name" }
+}
+
+priv fn staging(job: Job) -> str {
+    local_path(job.folder, ".blooddm-${job.id}.part")
+}
+
+priv fn journal_path(job: Job) -> str {
+    "${staging(job)}.json"
+}
+
+@derive(std.Json)
+priv struct Library {
+    folder: str
+    jobs: Vec<Job> = []
+    limit: u64 = 32
+    waves: bool = true
+    motion_chosen: bool = false
+    courier: bool = true
+    // An unanswered choice always paints the neutral screen, including on upgrade.
+    chosen: bool = false
+    neutral: bool = false
+    dark: bool = true
+    dense: bool = false
+    icons: bool = true
+    sound: bool = false
+    pinned: bool = false
+    speed_kb: u64 = 0
+    classic: bool = true
+    layout_stamp: str = ""
+    theme_stamp: str = ""
+    tree_hidden: bool = false
+    tree_width: u64 = 178
+    preview: bool = false
+    widths: Vec<u64> = []
+}

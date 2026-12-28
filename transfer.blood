@@ -1,0 +1,477 @@
+namespace blooddm
+
+priv struct Meter {
+    upload: std.sync.Atomic<u64>
+    peers: std.sync.Atomic<u64>
+    stop: std.sync.Atomic<bool>
+    backoff: std.sync.Atomic<bool>
+    checking: std.sync.Atomic<bool>
+    checked: std.sync.Atomic<u64>
+    retry_seconds: std.sync.Atomic<u64>
+    setup: std.sync.Atomic<u64>
+    retries: std.sync.Atomic<u64>
+    writes: std.sync.Atomic<u64>
+    disk_ns: std.sync.Atomic<u64>
+    finish_ns: std.sync.Atomic<u64>
+    limit_bps: std.sync.Atomic<u64>
+    done: std.sync.Atomic<u64>
+    total: std.sync.Atomic<u64>
+    reused: std.sync.Atomic<u64>
+    lanes: std.sync.Atomic<u64>
+    peak: std.sync.Atomic<u64>
+    sections: std.sync.Atomic<u64>
+    protocol: std.sync.Atomic<u64>
+    // Each counter represents one contiguous section of the output file.
+    parts: [std.sync.Atomic<u64>; 8]
+}
+
+priv fn new_meter() -> Meter {
+    Meter {
+        upload: std.sync.Atomic.new<u64>(0)
+        peers: std.sync.Atomic.new<u64>(0)
+        stop: std.sync.Atomic.new(false)
+        backoff: std.sync.Atomic.new(false)
+        checking: std.sync.Atomic.new(false)
+        checked: std.sync.Atomic.new<u64>(0)
+        retry_seconds: std.sync.Atomic.new<u64>(0)
+        setup: std.sync.Atomic.new<u64>(0)
+        retries: std.sync.Atomic.new<u64>(0)
+        writes: std.sync.Atomic.new<u64>(0)
+        disk_ns: std.sync.Atomic.new<u64>(0)
+        finish_ns: std.sync.Atomic.new<u64>(0)
+        limit_bps: std.sync.Atomic.new<u64>(0)
+        done: std.sync.Atomic.new<u64>(0)
+        total: std.sync.Atomic.new<u64>(0)
+        reused: std.sync.Atomic.new<u64>(0)
+        lanes: std.sync.Atomic.new<u64>(0)
+        peak: std.sync.Atomic.new<u64>(0)
+        sections: std.sync.Atomic.new<u64>(1)
+        protocol: std.sync.Atomic.new<u64>(0)
+        parts: [std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)]
+    }
+}
+
+priv fn reset(m: Meter) {
+    for i in 0..8 { m.parts[i].store(0, .Relaxed) }
+    m.upload.store(0,.Relaxed)
+    m.peers.store(0,.Relaxed)
+    m.stop.store(false, .Release)
+    m.backoff.store(false, .Relaxed)
+    m.checking.store(false, .Relaxed)
+    m.checked.store(0, .Relaxed)
+    m.retry_seconds.store(0, .Relaxed)
+    m.setup.store(0, .Relaxed)
+    m.retries.store(0, .Relaxed)
+    m.writes.store(0, .Relaxed)
+    m.disk_ns.store(0,.Relaxed)
+    m.finish_ns.store(0,.Relaxed)
+    m.limit_bps.store(0, .Relaxed)
+    m.done.store(0, .Relaxed)
+    m.total.store(0, .Relaxed)
+    m.reused.store(0, .Relaxed)
+    m.peak.store(0, .Relaxed)
+    m.sections.store(1, .Relaxed)
+    m.protocol.store(0, .Relaxed)
+    m.lanes.store(0, .Relaxed)
+}
+
+@derive(Copy, Eq)
+priv enum Outcome { Complete, Paused, Network, Storage, Changed, Invalid, Integrity, Torrent(u64), HttpStatus(u64) }
+
+priv fn reason(result: Outcome) -> str {
+    match result {
+        .Complete => "Finished"
+        .Paused => "Paused"
+        .Network => "Connection interrupted. Check the link and try again."
+        .Storage => "Could not save the file. Check the folder and free space."
+        .Changed => "The file changed on the server. Try again."
+        .Invalid => "Use a direct HTTP or HTTPS link."
+        .Integrity => "The downloaded bytes failed the SHA-256 check."
+        .Torrent(code) => peer_error(code)
+        .HttpStatus(code) => http_error(code)
+    }
+}
+
+@derive(std.Json)
+priv struct Journal {
+    aligned: bool = false
+    id: u64
+    tag: str
+    size: u64
+    written: Vec<u64>
+}
+
+// A complete file stopped during verification is different from a partial
+// range map. This marker can only skip fetching. It can never skip hashing.
+@derive(std.Json)
+priv struct PendingCheck {
+    id: u64
+    size: u64
+    digest: str
+}
+
+priv fn resume_check(mut output: OutputFile, job: Job, m: Meter, digest: str, expected: u64) -> bool
+    needs { Disk, std.sys.Fs } {
+    if output.file != 0 || !digest_text(digest) { return false }
+    let saved = try std.json.decode<PendingCheck>(read_text(journal_path(job)))
+    let .Ok(pending) = move saved else { return false }
+    if pending.id != job.id || pending.digest != digest || pending.size == std.u64.MAX ||
+        (expected != std.u64.MAX && pending.size != expected) { return false }
+    let path = wide(staging(job))
+    if Disk.attributes(path) & 0x410 != 0 { return false }
+    // OPEN_EXISTING. Retain the exclusive handle until the digest is checked.
+    let file = Disk.open(path,0xc0000000,0,0,3,0x00200080,0)
+    if file == std.u64.MAX { return false }
+    if length(file) != pending.size {
+        Disk.close(file)
+        return false
+    }
+    output.file = file
+    m.sections.store(1,.Release)
+    m.total.store(pending.size,.Release)
+    m.reused.store(pending.size,.Release)
+    m.done.store(pending.size,.Release)
+    m.parts[0].store(pending.size,.Relaxed)
+    true
+}
+
+priv fn chunks(size: u64, limit: u64) -> u64 {
+    // More work units than connections on large transfers. The ticket size
+    // grows with the file so the queue avoids both tiny-range overhead and a
+    // single slow tail. A freed worker immediately claims the next ticket.
+    if size <= 1048576 || limit == 1 { return 1 }
+    let quantum = if size < 8388608 { 524288u64 } else if size <= 67108864 { 2097152u64 }
+        else if size <= 1073741824 { 8388608u64 } else { 16777216u64 }
+    let target = std.num.min((size - 1) / quantum + 1, limit)
+    let needed = (size - 1) / quantum + 1
+    let waves = (needed + target - 1) / target
+    let ceiling = std.num.min(limit,size/524288)
+    std.num.min(1024u64, std.num.max(ceiling, target * waves))
+}
+
+priv fn boundary(size: u64, n: u64, i: u64) -> u64 {
+    size / n * i + std.num.min(i, size % n)
+}
+
+priv fn verified(j: Journal, id: u64, tag: str, size: u64) -> bool {
+    let count = j.written.len()
+    if count == 0 || count > 1024 || count > size { return false }
+    if j.aligned && (size < 4194304 || size/count < 4096) { return false }
+    if j.id != id || j.size != size || j.tag != tag || tag.is_empty() { return false }
+    for i in 0..count {
+        if j.written[i] > aligned_at(size,count,i+1,j.aligned) - aligned_at(size,count,i,j.aligned) { return false }
+    }
+    true
+}
+
+priv struct Source {
+    file: u64
+    ep: Endpoint
+    tag: str
+    size: u64
+    count: u64
+    identity: str
+    setup_ms: u64
+    initial_hint: u64
+    block_hint: u64
+    path: str
+    aligned: bool = false
+    direct: bool = false
+}
+
+// One clock per transfer, shared by all its range completions. Unlimited
+// downloads skip the clock entirely. Keep reads small at low limits so that
+// progress and changes to the limit are visible within a fraction of a second.
+@derive(Copy)
+priv struct Pacer {
+    rate: u64 = 0
+    deadline: u64 = 0
+}
+
+priv fn read_size(m: Meter, available: u64) -> u64 {
+    let rate = m.limit_bps.load(.Acquire)
+    if rate == 0 { return available }
+    std.num.min(available, std.num.max(1u64, rate / 20))
+}
+
+priv fn pace(mut clock: Pacer, m: Meter, bytes: u64) -> bool needs { Native } {
+    let rate = m.limit_bps.load(.Acquire)
+    if rate == 0 {
+        clock.rate = 0
+        return true
+    }
+    let now = std.perf.now_ns()
+    if clock.rate != rate {
+        clock.rate = rate
+        clock.deadline = now
+    }
+    // Carry timer rounding forward, but never bank a long network stall.
+    if now > clock.deadline + 50000000 { clock.deadline = now - 50000000 }
+    clock.deadline += bytes * 1000000000 / rate
+    while true {
+        if m.stop.load(.Acquire) { return false }
+        if m.limit_bps.load(.Acquire) != rate {
+            clock.rate = 0
+            return true
+        }
+        let current = std.perf.now_ns()
+        if current >= clock.deadline { return true }
+        Native.sleep(std.num.min(20u64, (clock.deadline - current + 999999) / 1000000).to_u32())
+    }
+    true
+}
+
+priv fn retry_wait(m: Meter, delay: u64) needs { Native } {
+    for _i in 0..delay {
+        if m.stop.load(.Acquire) { return }
+        Native.sleep(50)
+    }
+}
+
+priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u64) -> Outcome needs { Http, Disk, Native, std.sys.Fs, Events } {
+    let clock = Pacer {}
+    let record = Journal { aligned: src.direct, id: job.id, tag: src.identity.clone(), size: src.size, written: Vec.filled<u64>(src.count, 0) }
+    let resume = false
+    if length(src.file) == src.size {
+        let saved = try std.json.decode<Journal>(read_text(src.path))
+        if saved is .Ok(prior) {
+            if verified(prior, job.id, src.identity, src.size) {
+                // Reuse the original boundaries even if the user changed the limit.
+                if src.direct && !resumable_direct(prior) { return .Storage }
+                src.count = prior.written.len()
+                record = move prior
+                resume = true
+            }
+        }
+    }
+    if !resume {
+        Disk.delete(wide(src.path))
+        if !src.direct && !resize(src.file, 0) { return .Storage }
+        // Large ranges may start deep in the file. Reserve their logical
+        // offsets without first allocating and zeroing gigabytes of holes.
+        if src.direct {
+            let _ = direct_sparse(src.file,true)
+            if !raw_size(src.file,src.size) { return .Storage }
+        } else {
+            if src.size >= 67108864 && limit > 1 { sparse(src.file, true) }
+            if !resize(src.file, src.size) { return .Storage }
+        }
+    }
+    src.aligned = record.aligned
+    let start: u64 = 0
+    for i in 0..8 { m.parts[i].store(0,.Relaxed) }
+    for i in 0..src.count {
+        start += record.written[i]
+        let _ = m.parts[i * 8 / src.count].fetch_add(record.written[i], .Relaxed)
+    }
+    let width = std.num.min(src.count, limit)
+    m.sections.store(src.count, .Release)
+    m.reused.store(if resume { start } else { 0 }, .Release)
+    m.done.store(start, .Relaxed)
+    m.total.store(src.size, .Relaxed)
+    // The pump publishes the live handle count, not the configured ceiling.
+    m.lanes.store(0, .Relaxed)
+    let verdict = pump(mut wire, src, m, width, mut record, mut clock)
+    if src.direct && length(src.file) != src.size && !raw_size(src.file,src.size) { return .Storage }
+    if verdict == .Complete && m.done.load(.Acquire) != src.size { return .Network }
+    if verdict != .Complete && !src.identity.is_empty() {
+        if Disk.flush(src.file) == 0 || !save_text(src.path, std.json.encode(record)) { return .Storage }
+    }
+    verdict
+}
+
+priv fn stream(mut wire: Wire, file: u64, job: Job, m: Meter, end: u64) -> Outcome needs { Http, Disk, Native, Events } {
+    if !plain(wire.initial) { return .Invalid }
+    Disk.delete(wide(journal_path(job)))
+    if !resize(file, 0) { return .Storage }
+    for i in 0..8 { m.parts[i].store(0, .Relaxed) }
+    m.total.store(if end == std.u64.MAX { 0 } else { end }, .Release)
+    m.done.store(0, .Relaxed)
+    m.reused.store(0, .Relaxed)
+    m.sections.store(1, .Release)
+    m.peak.store(1, .Release)
+    m.lanes.store(1, .Relaxed)
+    receive(mut wire, file, end, m)
+}
+
+priv fn direct_possible(n: u64, m: Meter) -> bool needs { Events } {
+    n != std.u64.MAX && n >= 33554432 && m.limit_bps.load(.Acquire) == 0 &&
+        Events.symbol(Events.module(wide("winhttp.dll")), c"WinHttpReadDataEx") != 0
+}
+
+// A complete 200 (or an unvalidated 206) is exactly one response. It can
+// still use aligned writes, but must never be restarted from a byte offset.
+priv fn one_response(mut wire: Wire, ep: Endpoint, job: Job, m: Meter, mut output: OutputFile, size: u64) -> Outcome
+    needs { Http, Disk, Native, Events, std.sys.Fs } {
+    if !plain(wire.initial) { return .Invalid }
+    let path = staging(job)
+    let direct = output.file == 0 && direct_possible(size,m)
+    if !ensure_output(mut output,path,direct) { return .Storage }
+    if !output.direct { return stream(mut wire,output.file,job,m,size) }
+    let src = Source { file: output.file, direct: true, ep: ep.clone(), tag: "", identity: "", size, count: 1,
+        setup_ms: m.setup.load(.Acquire), initial_hint: 1, block_hint: 65536, path: journal_path(job) }
+    multipart(mut wire,mut src,job,m,1)
+}
+
+priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFile, m: Meter, limit: u64, mut proof: Proof) -> Outcome
+    needs { Http, Disk, Native, std.sys.Fs, Events, std.tasks.Tasks } {
+    if !proof.sha256.is_empty() && !digest_text(proof.sha256) { return .Invalid }
+    let path = staging(job)
+    let resume_probe = exists(path) && exists(journal_path(job))
+    // An explicit local digest already identifies the desired file. Remote
+    // digests must be obtained again from the current representation below.
+    if resume_probe && resume_check(mut output,job,m,proof.sha256,std.u64.MAX) { return .Complete }
+    let conn = open_transport(mut t, ep)
+    if conn == 0 { return .Network }
+    let history = t.origins[t.selected]
+    let width = std.num.min(limit, history.ceiling)
+    let port = Events.port(std.u64.MAX, 0, 0, 1)
+    if port == 0 { return .Network }
+    defer Disk.close(port)
+    if port > (std.u64.MAX >> 6) { return .Network }
+    let wire = Wire { conn, port }
+    let direct_allowed = true
+    let probe = true
+    let key = if proof.sha256.is_empty() { media_key(ep) } else { "" }
+    let info = ""
+    for attempt in 0..4 {
+        if attempt > 0 { let _ = m.retries.fetch_add(1, .Relaxed)
+            retry_wait(m, 2u64 << attempt) }
+        if m.stop.load(.Acquire) { return .Paused }
+        let range = if !probe { "" } else if resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
+        let sent = Native.ticks()
+        let ready = false
+        if attempt == 0 && !key.is_empty() {
+            scope {
+                let metadata = fork { media_info(key, m) }
+                ready = first_headers(mut wire, ep, range, m)
+                info = std.tasks.Task.join_ok(move metadata)
+            }
+        } else {
+            ready = first_headers(mut wire, ep, range, m)
+        }
+        defer close_initial(mut wire)
+        if m.stop.load(.Acquire) { return .Paused }
+        if !ready { continue }
+        let setup_ms = std.num.max(Native.ticks() - sent, history.rtt)
+        m.setup.store(setup_ms, .Release)
+        let r = wire.initial
+        let code = status_code(r)
+        let protocol = protocol_used(r)
+        if protocol != 0 { m.protocol.store(protocol.to_u64(), .Release) }
+        if code == 200 {
+            let n = content_size(r)
+            if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
+            if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, n) }
+            if resume_probe && plain(r) && resume_check(mut output,job,m,proof.sha256,n) { return .Complete }
+            let result = one_response(mut wire,ep,job,m,mut output,n)
+            if result != .Network && !(result == .Storage && output.direct && attempt < 3) { return result }
+            probe = false
+            continue
+        }
+        if probe && code == 206 {
+            let section = header(r, 53)
+            let size = if resume_probe { probe_size(section, 1) } else { complete_range(section) }
+            let n = content_size(r)
+            let expected = if resume_probe { 1u64 } else { size }
+            if size == 0 || !plain(r) || (n != std.u64.MAX && n != expected) {
+                probe = false
+                continue
+            }
+            let tag = validator(r)
+            if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
+            if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, size) }
+            if resume_probe && resume_check(mut output,job,m,proof.sha256,size) { return .Complete }
+            let identity = if !tag.is_empty() { tag.clone() } else if !proof.sha256.is_empty() { "sha256:${proof.sha256}" } else { "" }
+            if resume_probe { close_initial(mut wire) }
+            if identity.is_empty() || size <= 8192 {
+                // This response can finish as-is. Never stitch ranges without
+                // a validator or an independently checked whole-file digest.
+                if !resume_probe {
+                    let result = one_response(mut wire,ep,job,m,mut output,size)
+                    if result != .Network && !(result == .Storage && output.direct && attempt < 3) { return result }
+                }
+            } else {
+                let lanes = std.num.max(1u64, history.lanes)
+                let block = flight_bytes(history.best/lanes, history.rtt, 524288)
+                let hint = if history.visits >= 2 { std.num.min(4u64, lanes/2) } else { 0u64 }
+                let direct = direct_allowed && direct_possible(size,m)
+                if direct && resume_probe && output.file == 0 { open_checkpoint(mut output,job,identity,size) }
+                if !ensure_output(mut output,path,direct) { return .Storage }
+                let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag, identity, size, setup_ms,
+                    initial_hint: hint, block_hint: block, count: chunks(size, width), path: journal_path(job) }
+                let result = multipart(mut wire, mut src, job, m, width)
+                // Some network volumes and filter drivers accept the initial
+                // open but reject aligned I/O. Reuse only recorded completions
+                // after all disk requests have drained. Try buffered I/O once.
+                if result == .Storage && output.direct && attempt < 3 && !m.stop.load(.Acquire) {
+                    direct_allowed = false
+                    if !ensure_output(mut output,path,false) { return .Storage }
+                    resume_probe = exists(journal_path(job))
+                    continue
+                }
+                if result != .Changed { return result }
+            }
+            probe = false
+            continue
+        }
+        if probe && (code == 400 || code == 416) { probe = false
+            continue }
+        if code == 408 || code == 429 || code >= 500 {
+            if attempt == 3 { return .HttpStatus(code) }
+            if code == 429 || code == 503 { m.backoff.store(true, .Release) }
+            let delay = retry_delay(r, attempt)
+            close_initial(mut wire)
+            rest(m, delay)
+            continue
+        }
+        return .HttpStatus(code)
+    }
+    if m.stop.load(.Acquire) { .Paused } else { .Network }
+}
+
+priv fn download(mut t: Transport, job: Job, m: Meter, limit: u64) -> Outcome needs { Http, Disk, Native, std.sys.Fs, Events, std.tasks.Tasks } {
+    if !job.bt_id.is_empty() { return receive_torrent(job,m) }
+    let .Some(ep) = endpoint(job.url) else { return .Invalid }
+    let path = staging(job)
+    let target = local_path(job.folder, job.name)
+    if exists(target) { return .Storage }
+    let output = OutputFile {}
+    let proof = Proof { sha256: std.text.ascii_lower_str(job.sha256) }
+    let start = Native.ticks()
+    choose_origin(mut t, ep, start)
+    let result = transfer(mut t, ep, job, mut output, m, limit, mut proof)
+    let file = output.file
+    if file == 0 { return if result == .Complete { .Storage } else { result } }
+    let finishing = std.perf.now_ns()
+    let finished = Native.ticks()
+    if result == .Complete && !proof.sha256.is_empty() {
+        m.checking.store(true, .Release)
+        let actual = if output.direct { hash_aligned(file,m.done.load(.Acquire),m) }
+            else { hash_region(file,0,m.done.load(.Acquire),m) }
+        if m.stop.load(.Acquire) {
+            let pending = PendingCheck { id: job.id, size: m.done.load(.Acquire), digest: proof.sha256.clone() }
+            result = if length(file) == pending.size && Disk.flush(file) != 0 &&
+                save_text(journal_path(job),std.json.encode(pending)) { .Paused } else { .Storage }
+        }
+        else if actual.is_empty() { result = .Storage }
+        else if std.text.ascii_lower_str(actual) != proof.sha256 {
+            // A stale checkpoint must not reproduce the same corrupt prefix.
+            Disk.delete(wide(journal_path(job)))
+            result = .Integrity
+        }
+    }
+    learn_origin(mut t.origins[t.selected], finished, finished-start, m, result == .Complete)
+    if result == .Complete && (output.direct || m.done.load(.Acquire) >= 67108864) {
+        if output.direct { let _ = direct_sparse(file,false) } else { sparse(file, false) }
+    }
+    let valid = result == .Complete && length(file) == m.done.load(.Acquire) && Disk.flush(file) != 0
+    Disk.close(file)
+    if result != .Complete { return result }
+    if !valid { return .Storage }
+    zone_mark(path)
+    if Disk.move_file(wide(path), wide(target)) == 0 { return .Storage }
+    Disk.delete(wide(journal_path(job)))
+    m.finish_ns.store(std.perf.now_ns()-finishing,.Release)
+    .Complete
+}

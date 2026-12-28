@@ -1,0 +1,92 @@
+namespace blooddm
+
+// Only the worker ever owns 'instance'. The UI receives numbers through its
+// normal atomic meter and never calls a peer operation on the worker's session.
+@repr(C)
+priv struct PeerState {
+    instance: u64 = 0
+    total: u64 = 0
+    done: u64 = 0
+    upload: u64 = 0
+    peers: u64 = 0
+    limit: u64 = 0
+    phase: u64 = 0
+}
+
+priv fn peer_error(code: u64) -> str {
+    match code {
+        1 => "BloodPeer.dll is missing. Extract the entire Windows package."
+        2 => "Choose a valid .torrent file or paste a valid magnet link."
+        3 => "This torrent contains unsupported file paths or symbolic links."
+        4 => "Check the destination folder, remaining disk space and torrent file."
+        5 => "Could not connect to the torrent network. Retry the download."
+        6 => "The torrent no longer matches the saved download."
+        7 => "Could not verify or write the torrent files. Retry to check existing pieces."
+        8 => "This destination already exists. Blood kept the original."
+        _ => "Could not start this torrent."
+    }
+}
+
+priv fn peer_folder(job: Job) -> str {
+    local_path(job.folder, ".blooddm-${job.id}.bt")
+}
+
+priv fn peer_action(op: u32, mut io: PeerState, job: Job) -> u64 needs { Disk } {
+    // All operations except Inspect have no name/hash output.
+    let blank = Vec.filled<u16>(1,0)
+    let empty = Vec.filled<u16>(1,0)
+    let starting = op == 1 || op == 5
+    let folder = if starting { peer_folder(job) } else { "" }
+    let target = if op == 1 { local_path(job.folder,job.name) } else { "" }
+    let source = if op == 1 { job.url.clone() } else { "" }
+    Disk.peer(op,mut io,wide(source),wide(folder),wide(target),wide(job.bt_id),
+        mut blank.items.slice_mut(0,1),mut empty.items.slice_mut(0,1)).to_u64()
+}
+
+priv fn inspect_torrent(value: str, mut io: PeerState, mut name: str, mut id: str) -> u64 needs { Disk } {
+    let title = Vec.filled<u16>(260,0)
+    let key = Vec.filled<u16>(100,0)
+    let code = Disk.peer(0,mut io,wide(value),wide(""),wide(""),wide(""),
+        mut title.items.slice_mut(0,260),mut key.items.slice_mut(0,100))
+    if code == 0 {
+        name = from_nul(title)
+        id = from_nul(key)
+    }
+    code.to_u64()
+}
+
+priv fn receive_torrent(job: Job, m: Meter) -> Outcome needs { Disk, Native } {
+    if m.stop.load(.Acquire) { return .Paused }
+    let io = PeerState { limit: m.limit_bps.load(.Acquire) }
+    let code = peer_action(1,mut io,job)
+    if code != 0 { return .Torrent(code) }
+    defer {
+        if io.instance != 0 { let _ = peer_action(4,mut io,job) }
+        m.peers.store(0,.Release)
+        m.upload.store(0,.Release)
+        m.checking.store(false,.Release)
+    }
+    let checked = false
+    m.lanes.store(1,.Release)
+    while !m.stop.load(.Acquire) {
+        io.limit = m.limit_bps.load(.Acquire)
+        code = peer_action(2,mut io,job)
+        if code != 0 { return .Torrent(code) }
+        m.peers.store(io.peers,.Release)
+        m.upload.store(io.upload,.Release)
+        m.checking.store(io.phase == 2,.Release)
+        m.total.store(io.total,.Release)
+        if !checked && io.phase >= 3 {
+            m.reused.store(std.num.min(job.done,io.done),.Release)
+            checked = true
+        }
+        m.done.store(io.done,.Release)
+        if io.phase == 4 {
+            if m.stop.load(.Acquire) { return .Paused }
+            code = peer_action(3,mut io,job)
+            return if code == 0 { .Complete } else { .Torrent(code) }
+        }
+        Native.sleep(80)
+    }
+    .Paused
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="142" height="26" viewBox="0 0 142 26">
+  <title>Blood</title>
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#f84340"/><stop offset=".6" stop-color="#cb0e22"/><stop offset="1" stop-color="#8b0014"/>
+    </linearGradient>
+    <mask id="cuts">
+      <rect width="142" height="26" fill="white"/>
+      <path fill="black" d="M1 20L30 5L19 12L17 12L13 15ZM37 5L42 3L37 7ZM50 24L67 15L65 18ZM79 14L100 2L93 8L89 9ZM128 19L140 10L138 14ZM65 4L71 1L69 4Z"/>
+    </mask>
+  </defs>
+  <g fill="url(#ink)" fill-rule="evenodd" mask="url(#cuts)">
+    <g transform="skewX(-7) translate(3 0)">
+      <path d="M0 1H22L26 5V9L23 11L26 13V18L22 21H0ZM8 5V9H17V5ZM8 13V17H17V13Z"/>
+      <path d="M29 1H38V16H52V21H29Z"/>
+      <path id="letter" d="M58 1H76L80 5V17L76 21H58L54 17V5ZM63 5V17H71V5Z"/>
+      <use href="#letter" x="29"/>
+      <path d="M112 1H132L138 6V16L132 21H112ZM121 5V17H127L129 15V7L127 5Z"/>
+    </g>
+    <path d="M4 20L6 25L7 21L10 20M18 20L19 24L20 20M35 19L34 26L37 20M59 19L62 24L63 20M76 20L75 23L74 20M94 19L95 25L97 20M112 19L113 26L115 20M128 20L126 23L125 20"/>
+  </g>
+</svg>

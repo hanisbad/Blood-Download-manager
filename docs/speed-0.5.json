@@ -1,0 +1,205 @@
+{
+  "bytes": 25166141,
+  "sha256": "a59a5c85d0b7daf01cbf6a4418aa8516ccfc797732860501c3032345af27ed8f",
+  "blood_cap": 32,
+  "server_stream_limit": 0,
+  "runs": 5,
+  "profiles": {
+    "bench": {
+      "median_MiB_s": {
+        "Blood": 39.092,
+        "Previous": 15.013
+      },
+      "trials": [
+        {
+          "app": "Blood",
+          "seconds": 0.58545,
+          "MiB_s": 40.995,
+          "server_seconds": 0.5147,
+          "peak": 24,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 1.61452,
+          "MiB_s": 14.865,
+          "server_seconds": 1.53722,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 1.59545,
+          "MiB_s": 15.043,
+          "server_seconds": 1.52762,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.61975,
+          "MiB_s": 38.726,
+          "server_seconds": 0.5658,
+          "peak": 24,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.63482,
+          "MiB_s": 37.807,
+          "server_seconds": 0.546,
+          "peak": 24,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 1.5986,
+          "MiB_s": 15.013,
+          "server_seconds": 1.53338,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 1.58678,
+          "MiB_s": 15.125,
+          "server_seconds": 1.53037,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.59959,
+          "MiB_s": 40.028,
+          "server_seconds": 0.5352,
+          "peak": 24,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.61395,
+          "MiB_s": 39.092,
+          "server_seconds": 0.54776,
+          "peak": 24,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 1.599,
+          "MiB_s": 15.01,
+          "server_seconds": 1.54541,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        }
+      ]
+    },
+    "range": {
+      "median_MiB_s": {
+        "Blood": 235.815,
+        "Previous": 266.442
+      },
+      "trials": [
+        {
+          "app": "Blood",
+          "seconds": 0.1103,
+          "MiB_s": 217.587,
+          "server_seconds": 0.03839,
+          "peak": 3,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 0.09008,
+          "MiB_s": 266.442,
+          "server_seconds": 0.02991,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 0.07879,
+          "MiB_s": 304.597,
+          "server_seconds": 0.02733,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.10178,
+          "MiB_s": 235.815,
+          "server_seconds": 0.03135,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.09554,
+          "MiB_s": 251.213,
+          "server_seconds": 0.03555,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 0.08886,
+          "MiB_s": 270.094,
+          "server_seconds": 0.03162,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 0.09155,
+          "MiB_s": 262.164,
+          "server_seconds": 0.03,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.10325,
+          "MiB_s": 232.442,
+          "server_seconds": 0.04715,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Blood",
+          "seconds": 0.08937,
+          "MiB_s": 268.537,
+          "server_seconds": 0.03464,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        },
+        {
+          "app": "Previous",
+          "seconds": 0.09924,
+          "MiB_s": 241.845,
+          "server_seconds": 0.03921,
+          "peak": 4,
+          "requests": 33,
+          "sha256_ok": true
+        }
+      ]
+    }
+  }
+}

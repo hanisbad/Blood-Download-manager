@@ -1,0 +1,840 @@
+namespace blooddm
+
+@derive(Copy)
+priv struct Palette {
+    // Windows COLORREF stores the red channel in the low byte.
+    bg: u32 = 0x070508
+    ink: u32 = 0xe9e8ef
+    sub: u32 = 0x9c99a5
+    line: u32 = 0x19191f
+    edge: u32 = 0x292940
+    accent: u32 = 0x2527b0
+    press: u32 = 0x3133c7
+    tint: u32 = 0x141631
+    alert: u32 = 0x4b51ff
+    soft: u32 = 0x09090d
+    hover: u32 = 0x101018
+    white: u32 = 0xffffff
+}
+
+priv fn palette(w: u64) -> Palette needs { Win, Gdi } {
+    if Win.number(w, -21) != 0 {
+        let text = Gdi.sys(8)
+        let bg = Gdi.sys(5)
+        Palette { bg, ink: text, sub: text, line: text, edge: text, accent: Gdi.sys(13),
+            press: Gdi.sys(13), tint: bg, alert: text, soft: bg, hover: bg, white: Gdi.sys(14) }
+    } else if desktop(w) { desk_palette(w) }
+    else if Win.prop(w, wide("Neutral")) != 0 {
+        if Win.prop(w, wide("Light")) == 0 {
+            Palette { bg: 0x211711, ink: 0xfff9f0, sub: 0xe0c2a4, line: 0x4a3020, edge: 0x705237,
+                accent: 0x9e7106, press: 0xb7810b, tint: 0x644528, alert: 0xf5de6d, soft: 0x30221a, hover: 0x432f1d }
+        } else {
+            Palette { bg: 0xfffaf4, ink: 0x412a16, sub: 0x726659, line: 0xebe6e0, edge: 0xd3cbc2,
+                accent: 0x9d641c, press: 0x784707, tint: 0xfbf0de, alert: 0x87500a, soft: 0xfaf8f6, hover: 0xf9f4ed }
+        }
+    } else if Win.prop(w, wide("Light")) != 0 {
+        Palette { bg: 0xfdfdff, ink: 0x201e28, sub: 0x645967, line: 0xe5e0e8, edge: 0xcac0d0,
+            press: 0x1c1f91, tint: 0xe0e2ff, alert: 0x2323ae, soft: 0xf9f7fb, hover: 0xf4f3ff }
+    } else { Palette {} }
+}
+
+priv fn high_contrast(w: u64) needs { Win } {
+    let enabled: Vec<u32> = [1]
+    let _ = Win.high_contrast(0x1042, 0, mut enabled.items.slice_mut(0, 1), 0)
+    if enabled[0] == 0 { let _ = Win.set_prop(w, wide("Still"), 1) }
+    else { let _ = Win.remove_prop(w, wide("Still")) }
+    let info: Vec<u32> = [16, 0, 0, 0]
+    if Win.high_contrast(66, 16, mut info.items.slice_mut(0, 4), 0) != 0 {
+        Win.set_number(w, -21, (info[1] & 1).to_u64())
+    }
+}
+
+priv fn face(size: i32, weight: i32, family: str) -> u64 needs { Win, Gdi } {
+    Gdi.font(-scale(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(family))
+}
+
+priv fn box(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect { left: x, top: y, right: x + width, bottom: y + height }
+}
+
+priv fn fill(dc: u64, area: Rect, color: u32) needs { Gdi } {
+    // DC_BRUSH belongs to Windows. Recolor it instead of allocating one brush per pixel column.
+    Gdi.brush_color(dc, color)
+    Gdi.fill(dc, area, Gdi.stock(18))
+}
+
+priv fn round_box(dc: u64, area: Rect, radius: i32, bg: u32, border: u32) needs { Gdi } {
+    if area.bottom-area.top <= 128 && smooth_box(dc, area, radius, bg, bg, border) { return }
+    let brush = Gdi.brush(bg)
+    let pen = Gdi.pen(0, 1, border)
+    let prior_pen = Gdi.select(dc, pen)
+    let prior_brush = Gdi.select(dc, brush)
+    Gdi.rounded(dc, area.left, area.top, area.right, area.bottom, radius * 2, radius * 2)
+    let _ = Gdi.select(dc, prior_brush)
+    let _ = Gdi.select(dc, prior_pen)
+    Gdi.delete(brush)
+    Gdi.delete(pen)
+}
+
+priv fn draw_text(dc: u64, font: u64, area: Rect, s: str, color: u32, align: u32) needs { Gdi } {
+    if area.right <= area.left || s.is_empty() { return }
+    let r = area
+    let old = Gdi.select(dc, font)
+    Gdi.mode(dc, 1)
+    Gdi.color(dc, color)
+    let _ = Gdi.draw(dc, wide(s), -1, mut r, 0x8824 | align)
+    let _ = Gdi.select(dc, old)
+}
+
+priv fn glyph(dc: u64, area: Rect, code: u32, size: i32, color: u32) needs { Win, Gdi } {
+    let f = face(size, 400, "Segoe Fluent Icons")
+    let text = ""
+    std.text.push_char(mut text, std.text.Char(code))
+    draw_text(dc, f, area, text, color, 1)
+    Gdi.delete(f)
+}
+
+// Both layouts use a fixed-height listbox. LB_ITEMFROMPOINT can return the
+// nearest row even in the blank space beneath it. Only highlight real rows.
+priv fn hover_row(w: u64, point: u64) -> u64 needs { Win } {
+    let r = client(w)
+    let x = signed_coord(point)
+    let y = signed_coord(point >> 16)
+    if x < 0 || x >= r.right || y < 0 || y >= r.bottom { return 0 }
+    let height = Win.send(w, 0x1a1, 0, 0)
+    if height == 0 || height == std.u64.MAX { return 0 }
+    let row = Win.send(w, 0x18e, 0, 0) + y.to_u64()/height
+    if row < Win.send(w, 0x18b, 0, 0) { row+1 } else { 0 }
+}
+
+priv fn redraw_hover_row(w: u64, hot: u64) needs { Win } {
+    if hot == 0 { return }
+    let first = Win.send(w, 0x18e, 0, 0)
+    if hot <= first { return }
+    let r = client(w)
+    let height = Win.send(w, 0x1a1, 0, 0)
+    if height == 0 || height == std.u64.MAX || hot-first-1 > r.bottom.to_u64()/height { return }
+    let y = ((hot-first-1)*height).to_i32()
+    let _ = Win.redraw(w, box(0, y, r.right, height.to_i32()), 0, 1)
+}
+
+priv fn update_hover(w: u64, id: u64, leave: bool, point: u64) needs { Win } {
+    let old = Win.prop(w, wide("Hot"))
+    let next = if leave { 0u64 } else if id == 121 { hover_row(w, point) } else { 1u64 }
+    if old == next { return }
+    if next == 0 { let _ = Win.remove_prop(w, wide("Hot")) }
+    else {
+        if old == 0 { let _ = Win.watch_mouse(MouseLeave { window: w }) }
+        let _ = Win.set_prop(w, wide("Hot"), next)
+    }
+    if id == 121 {
+        redraw_hover_row(w, old)
+        redraw_hover_row(w, next)
+    } else { Win.invalidate(w, 0, 0) }
+}
+
+@c_fn("bdm_edit")
+pub fn edit_proc(w: u64, msg: u32, a: u64, b: u64, id: u64, data: u64) -> u64 {
+    provide { Win, Gdi } {
+        // Classic menu and caption buttons reach the edge of the frame.
+        // Let Windows continue hit testing on their parent in the sizing band.
+        if msg == 0x84 && hit(Win.parent(w), b) >= 10 { return std.u64.MAX }
+        // Our buttons cover every pixel. Native erase and hover processing
+        // can expose an intermediate button face before the buffered image.
+        // Keep native mouse capture, pressed state and list drag selection.
+        if data != 0 && id != 121 && msg == 0x14 { return 1 }
+        if data == 2 {
+            if msg == 0x2a3 || (msg == 0x200 && a & 1 == 0) { return 0 }
+            if msg == 15 || msg == 0x318 {
+                paint_control(w,a) { dc => save_checkbox(w,dc) }
+                return 0
+            }
+            let result = Win.def_sub(w, msg, a, b)
+            if msg == 0xf1 || msg == 7 || msg == 8 || msg == 0x202 || msg == 0x201 || msg == 0x101 {
+                Win.invalidate(w, 0, 0)
+            }
+            return result
+        }
+        if data == 1 {
+            if id == 121 && msg == 0x14 {
+                list_background(w,a)
+                return 1
+            }
+            // The listbox toggles focus off and on around sizing, WM_SETREDRAW,
+            // painting and printing. Each opaque row already includes its caret.
+            if id == 121 && (msg == 5 || msg == 11 || msg == 15 || msg == 0x318) &&
+                Win.prop(w,wide("PaintingRows")) == 0 {
+                flag(w,"PaintingRows",true)
+                defer flag(w,"PaintingRows",false)
+                return Win.def_sub(w,msg,a,b)
+            }
+            if msg == 0x113 && a == 4 { motion_tick(w, a)
+                return 0 }
+            if msg == 0x200 || msg == 0x2a3 {
+                update_hover(w, id, msg == 0x2a3, b)
+                if msg == 0x2a3 || a & 1 == 0 { return 0 }
+            }
+            return Win.def_sub(w, msg, a, b)
+        }
+        // Drawing a transparent hint over a partial native repaint makes it
+        // darker on every resize. Draw the empty field and hint in one pass.
+        if (msg == 0x14 || msg == 15 || msg == 0x318) && Win.text_length(w) == 0 {
+            if msg == 0x14 { return 1 }
+            paint_control(w,a) { dc =>
+                let parent = Win.parent(w)
+                let p = palette(parent)
+                let r = client(w)
+                let hint = if id == 130 { "Search" } else if Win.prop(parent,wide("DeskBar")) == 3 {
+                    "Paste a magnet link"
+                } else { "Paste a file link" }
+                fill(dc,r,if id == 103 || desktop(parent) { p.soft } else { p.bg })
+                draw_text(dc,Win.send(w,49,0,0),box(2,0,r.right-2,r.bottom),tr(parent,hint),p.sub,0)
+            }
+            return 0
+        }
+        let result = Win.def_sub(w, msg, a, b)
+        if msg == 7 || msg == 8 {
+            Win.invalidate(Win.parent(w), 0, 1)
+            if Win.text_length(w) == 0 { Win.invalidate(w,0,0) }
+        }
+        result
+    }
+}
+
+// WM_PRINTCLIENT supplies a DC. For WM_PAINT, let Windows validate the
+// update region and hide the edit caret while committing the buffer.
+priv fn paint_control(w: u64, supplied: u64, paint: u64 -> ()) needs { Win } {
+    if supplied != 0 { buffered_paint(supplied,client(w),paint)
+        return }
+    let info = Vec.filled<u64>(9,0) // PAINTSTRUCT is 72 bytes on Windows x64.
+    let dc = Win.begin_paint(w,mut info.items.slice_mut(0,9))
+    defer Win.end_paint(w,info)
+    if dc != 0 { buffered_paint(dc,client(w),paint) }
+}
+
+// Commit the fill and its borders, grid or gradient together. The target DC
+// still clips around child windows. Draw directly if no buffer is available.
+priv fn buffered_paint(target: u64, r: Rect, paint: u64 -> ()) needs { Win } {
+    if r.right <= r.left || r.bottom <= r.top { return }
+    let surface = Word {}
+    let buffer = Win.begin_buffer(target, r, 0, 0, mut surface)
+    paint(if buffer == 0 { target } else { surface.value })
+    if buffer != 0 { let _ = Win.end_buffer(buffer,1) }
+}
+
+priv fn background(w: u64, dc: u64) needs { Win, Gdi } {
+    if notice_kind(w) != 0 { paint_notice(w,dc)
+        return }
+    if desktop(w) { desk_background(w,dc)
+        return }
+    let r = client(w)
+    let p = palette(w)
+    fill(dc, r, p.bg)
+    round_box(dc, r, scale(12), p.bg, p.line)
+    if Win.prop(w, wide("Panel")) != 0 || Win.ctrl(w, 103) == 0 { return }
+    let x = side_width(w)
+    let right = r.right-margin(w)
+    let y = field_y(w)
+    let focused = Win.focused()
+    let edge = if focused == Win.ctrl(w, 103) { p.alert } else { p.edge }
+    if Win.prop(w, wide("Files")) == 0 { round_box(dc, box(x, y, right-x-scale(124), scale(44)), scale(10), p.soft, edge) }
+    if !compact_mode(w) {
+        let cy = y-scale(if r.bottom < scale(430) { 25 } else { 38 })
+        let width = scale(if right-x < scale(575) { 135 } else { 180 })
+        let border = if focused == Win.ctrl(w, 130) { p.alert } else { p.line }
+        fill(dc, box(right-width, cy+scale(17), width, 1), border)
+        glyph(dc, box(right-width, cy-scale(15), scale(16), scale(30)), 0xe721, 13, p.sub)
+    }
+    band(dc, w, box(1, r.bottom-footer(w), r.right-2, footer(w)), p)
+}
+
+priv fn setting_button(dc: u64, item: DrawItem, p: Palette, hot: bool, text: str) needs { Win, Gdi } {
+    let values = text.split("\t")
+    if values.len() < 3 { return }
+    let w = Win.parent(item.window)
+    let width = item.right
+    let h = item.bottom
+    let title = Win.send(item.window, 49, 0, 0)
+    let sub = Win.send(Win.ctrl(w, 124), 49, 0, 0)
+    let value = values[2]
+    let toggle = value == "On" || value == "Off"
+    let muted = item.state & 4 != 0
+    if hot && !muted {
+        round_box(dc, box(0, 1, width, h-2), scale(9), p.hover, p.hover)
+    }
+    let end = width-scale(if toggle { 68 } else { 115 })
+    let room = h >= scale(49)
+    let y = if room { h/2-scale(21) } else { 0 }
+    draw_text(dc, title, box(0, y, end, if room { scale(21) } else { h }), values[0], if muted { p.sub } else { p.ink }, 0)
+    if room { draw_text(dc, sub, box(0, h/2, end, scale(21)), values[1], p.sub, 0) }
+    if toggle {
+        let d = scale(20)
+        let x = width-scale(47)
+        let top = (h-d)/2
+        let fraction = transition(item.window, "SwitchFrame", value == "On")
+        let color = blend(p.edge, p.accent, fraction)
+        round_box(dc, box(x, top, scale(38), d), d/2, color, color)
+        let ball = box(x+scale(3)+scale(18)*fraction.to_i32()/64, top+scale(3), d-scale(6), d-scale(6))
+        round_box(dc, ball, d/2, p.white, p.white)
+    } else {
+        draw_text(dc, title, box(end, 0, width-end-scale(8), h), value, if muted { p.sub } else { p.alert }, 2)
+    }
+    fill(dc, box(0, h-1, width, 1), p.line)
+}
+
+priv fn action_ink(w: u64, p: Palette, hot: bool) -> u32 needs { Win } {
+    if !hot { p.alert } else if Win.prop(w,wide("Light")) == 0 { 0x858bff } else { p.press }
+}
+
+priv fn button(dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let id = item.id
+    let w = Win.parent(item.window)
+    let width = item.right
+    let h = item.bottom
+    let hot = Win.prop(item.window, wide("Hot")) != 0 || item.state & 1 != 0
+    let rect = box(0, 0, width, h)
+    let font = Win.send(item.window, 49, 0, 0)
+    let regular = Win.send(Win.ctrl(w, 103), 49, 0, 0)
+    let text = caption(item.window)
+    let value = Win.number(item.window, -21)
+    if id >= 165 && id <= 167 {
+        if hot {
+            let bg = if id == 167 { p.accent } else { p.line }
+            round_box(dc, rect, scale(8), bg, bg)
+        }
+        let symbol: u32 = match id { 165 => 0xe921, 166 => if Win.zoom(w) != 0 { 0xe923 } else { 0xe922 }, _ => 0xe8bb }
+        glyph(dc, rect, symbol, 10, if id == 167 && hot { p.white } else { p.sub })
+    } else if id == 163 {
+        if hot {
+            round_box(dc, rect, scale(8), p.hover, p.hover)
+        }
+        let color = if blood_desk(w) { action_ink(w,p,hot) } else if hot { p.ink } else { p.sub }
+        draw_text(dc, regular, box(0, 0, width-scale(29), h), text, color, 2)
+        glyph(dc, box(width-scale(25), 0, scale(18), h), 0xe70d, 10, color)
+    } else if id == 104 || id == 231 || id == 203 || id == 204 || id == 216 || id == 217 {
+        let on = id != 204 && (id < 216 || value == 1)
+        let bg = if on { if hot { p.press } else { p.accent } } else if hot { p.hover } else { p.soft }
+        if on { primary(dc, w, rect, bg, p) }
+        else { round_box(dc, rect, scale(9), bg, p.edge) }
+        if id == 104 { download_caption(dc,w,font,rect,text,p.white,false) }
+        else { draw_text(dc, font, rect, text, if on { p.white }
+            else if id != 204 && blood_desk(w) { action_ink(w,p,hot) } else { p.ink }, 1) }
+    } else if id >= 220 && id <= 224 {
+        setting_button(dc, item, p, hot, text)
+    } else if id >= 180 && id <= 182 {
+        draw_text(dc, regular, rect, text, if value > 0 || hot { p.alert } else { p.sub }, 0)
+        if value != 0 {
+            let x = scale(if id == 180 { 69 } else if id == 181 { 33 } else { 47 })
+            glyph(dc, box(x, 0, scale(12), h), if value == 1 { 0xe70e } else { 0xe70d }, 9, p.alert)
+        }
+    } else if id == 250 {
+        folder_bar(dc, item, p, hot)
+    } else if id == 240 && Win.prop(w, wide("Files")) != 0 {
+        let ink = if blood_desk(w) { action_ink(w,p,hot) } else if hot { p.alert } else { p.ink }
+        glyph(dc, box(0, 0, scale(20), h), 0xe72b, 13, ink)
+        draw_text(dc, regular, box(scale(26), 0, width-scale(26), h), text, ink, 0)
+    } else if id == 102 {
+        draw_text(dc, regular, box(0, 0, scale(53), h), tr(w,"Save to"), p.sub, 0)
+        directory_text(dc, font, box(scale(56), 0, width-scale(56), h), text, if hot { p.alert } else { p.ink })
+    } else if id == 106 || id == 232 {
+        draw_text(dc, regular, rect, text, if blood_desk(w) { action_ink(w,p,hot) } else if hot { p.ink } else { p.alert }, 1)
+    } else if id == 113 || id == 114 || id == 251 {
+        draw_text(dc, font, rect, text, if hot || blood_desk(w) { p.alert } else { p.sub }, 2)
+    } else if id == 210 {
+        let ink = if blood_desk(w) { action_ink(w,p,hot) } else if hot { p.alert } else { p.ink }
+        glyph(dc, box(scale(6), 0, scale(20), h), 0xe72b, 14, ink)
+        draw_text(dc, regular, box(scale(30), 0, width-scale(30), h), tr(w,"Downloads"), ink, 0)
+    } else {
+        let active = value % 2 != 0
+        if hot {
+            round_box(dc, rect, scale(9), p.hover, p.hover)
+        }
+        let action = id == 132 || id == 133 || id == 161
+        let ink = if item.state & 4 != 0 { blend(p.bg, p.sub, 44) }
+            else if action && blood_desk(w) { action_ink(w,p,hot) } else if active || hot { p.ink } else { p.sub }
+        let indent = scale(if width < scale(145) { 19 } else { 26 })
+        if active {
+            let x = indent-scale(18)
+            let d = scale(8)
+            if Win.prop(w, wide("Neutral")) != 0 || Win.number(w, -21) != 0 {
+                fill(dc, box(x, (h-scale(12))/2, scale(3), scale(12)), p.alert)
+            } else {
+                round_box(dc, box(x, (h-d)/2+1, d, d), d, p.accent, p.accent)
+                for i in 0..4 {
+                    let half = scale(i.to_i32())
+                    fill(dc, box(x+d/2-half, h/2-scale(5)+half, 1+2*half, scale(1)+1), p.accent)
+                }
+            }
+        }
+        let count = value/2
+        let show_count = count > 0 && (id != 110 || (width >= scale(150) && count < 1000))
+        let f = if active { font } else { regular }
+        draw_text(dc, f, box(indent, 0, width-indent-scale(if show_count { 25 } else { 2 }), h), text, ink, 0)
+        if show_count { draw_text(dc, f, box(width-scale(36), 0, scale(35), h), "$count", ink, 2) }
+    }
+    if item.state & 16 != 0 {
+        if (id == 104 || id == 231 || id == 203 || id == 204 || id == 216 || id == 217) {
+            fill(dc, box(width/4, h-scale(5), width/2, scale(2)), if id == 204 || (id >= 216 && value == 0) { p.alert } else { p.white })
+        } else { fill(dc, box(0, h-2, width, 2), p.alert) }
+    }
+}
+
+// For a real selection change Windows clears focus before moving its caret.
+// Only query the caret on ODA_DRAWENTIRE, when drawing the complete row.
+priv fn row_focused(item: DrawItem) -> bool needs { Win } {
+    if item.action & 1 == 0 { return item.state & 16 != 0 }
+    Win.focused() == item.window && Win.send(item.window,0x19f,0,0) == item.item.to_u64()
+}
+
+priv fn draw_table(dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    if item.item == std.u32.MAX { return }
+    let w = item.right - item.left
+    let h = item.bottom - item.top
+    let focused = row_focused(item)
+    let selected = item.state & 1 != 0
+    let hot = Win.prop(item.window, wide("Hot")) == item.item.to_u64()+1
+    let data = list_text(item.window, item.item.to_u64()).split("\t")
+    if data.len() < 7 { return }
+    let parent = Win.parent(item.window)
+    let f = Win.send(item.window, 49, 0, 0)
+    let bold = Win.send(Win.ctrl(parent, 104), 49, 0, 0)
+    let small = Win.send(Win.ctrl(parent, 124), 49, 0, 0)
+    let state = data[6]
+    let paused = state == "Paused"
+    let done = state == "Finished"
+    let failed = state == "Failed"
+    let active = state == "Downloading"
+    let waiting = state == "Pausing"
+    let portion = std.num.min(std.num.parse_u64(data[5]) ?? 0, 1000).to_i32()
+    let compact = compact_mode(parent)
+    let col = columns(w, compact)
+    let pos = col.status
+    let stats = col.speed - pos - scale(10)
+    let files = data.len() > 7 && Win.prop(parent, wide("Files")) != 0
+    let bg = if selected && (focused || files) { p.tint } else if hot { p.hover } else { p.bg }
+    fill(dc, box(0, 0, w, h), bg)
+    let icons = Win.prop(parent, wide("Icons")) != 0
+    let inset = if icons { scale(28) } else { 0 }
+    if icons {
+        let d = scale(22)
+        let neutral = Win.prop(parent, wide("Neutral")) != 0
+        if Win.number(parent, -21) != 0 {
+            glyph(dc, box(0, 0, d, h), 0xe7c3, 15, p.sub)
+        } else {
+            file_art(dc, parent, data[0], 0, (h-d)/2, d, neutral)
+            if !neutral && item.data != 0 {
+                let logo = scale(12)
+                let x = d-logo+scale(3)
+                let y = (h+d)/2-logo+scale(2)
+                round_box(dc, box(x-1, y-1, logo+2, logo+2), scale(3), bg, bg)
+                Gdi.icon(dc, x, y, item.data, logo, logo, 0, 0, 3)
+            }
+        }
+    }
+    draw_text(dc, bold, box(inset, 0, col.size-inset-scale(8), h), data[0], p.ink, 0)
+    if !compact { draw_text(dc, f, box(col.size, 0, col.status-col.size-scale(5), h), data[1], p.sub, 0) }
+    if files {
+        directory_text(dc, f, box(pos, 0, col.action-pos-scale(10), h), data[7], p.sub)
+    } else if active || ((paused || waiting) && portion > 0) {
+        let label = if active { tr(parent,data[2]) } else { "${portion/10}%  ${tr(parent,state)}" }
+        if active && data[3] != "—" {
+            label.push("   ${data[3]}")
+            if locale(parent) == 0 && stats > scale(110) { label.push(" left") }
+        }
+        draw_text(dc, small, box(pos, h/2-scale(14), stats, scale(18)), label, if active { p.ink } else { p.sub }, 0)
+        liquid(dc, pos, h/2+scale(6), stats, portion, !active, p)
+    } else {
+        let label = if state == "Choose folder" { "Waiting" } else { state }
+        draw_text(dc, f, box(pos, 0, stats, h), tr(parent,label), if failed { p.alert } else { p.ink }, 0)
+    }
+    if !files && col.action > col.speed && data[4] != "—" {
+        draw_text(dc, small, box(col.speed, 0, col.action-col.speed-scale(4), h),
+            data[4], if active { p.alert } else { p.sub }, 0)
+    }
+    if !waiting && state != "Choose folder" {
+        let title = if done { if w-col.action < scale(135) { "Folder" } else { "Show in folder" } }
+            else if failed { "Retry" } else if paused { "Resume" } else { "Pause" }
+        let ink = if blood_desk(parent) { action_ink(parent,p,hot) } else if hot { p.alert } else { p.ink }
+        draw_text(dc, bold, box(col.action, 0, w-col.action-scale(27), h), tr(parent,title), ink, 0)
+    }
+    glyph(dc, box(w-scale(27), 0, scale(27), h), 0xe8bb, 9,
+        if blood_desk(parent) { action_ink(parent,p,hot) } else { p.sub })
+    fill(dc, box(0, h-1, w, 1), p.line)
+    if focused { fill(dc, box(0, h-2, w, 2), p.alert) }
+}
+
+// Redraw at the existing 200 ms meter cadence. Underfill and line use the
+// same samples. No work or extra animation timer while idle.
+priv fn throughput(dc: u64, item: DrawItem, p: Palette, data: str) needs { Win, Gdi } {
+    let w = item.right
+    let h = item.bottom
+    let parts = data.split(",")
+    if parts.len() < 2 { return }
+    let color = if Win.number(Win.parent(item.window), -21) == 0 { p.alert } else { p.ink }
+    draw_text(dc, Win.send(item.window, 49, 0, 0), box(w-scale(78), 0, scale(78), h), parts[0], color, 2)
+    let n = parts.len()-1
+    if n < 2 { return }
+    let peak: u64 = 1
+    let values: Vec<u64> = []
+    for i in 1..parts.len() {
+        let rate = std.num.parse_u64(parts[i]) ?? 0
+        peak = std.num.max(peak, rate)
+        values.push(rate)
+    }
+    let width = w - scale(82)
+    let pen = Gdi.pen(0, scale(2), color)
+    let old = Gdi.select(dc, pen)
+    let first = 0
+    let prior = h
+    for i in 0..n {
+        let x = i.to_i32() * (width-2) / (n-1).to_i32()+1
+        let y = h - scale(6) - (values[i].to_f64()/peak.to_f64() * (h-scale(13)).to_f64()).to_i32()
+        if i > 0 {
+            let steps = std.num.max(1, x - first)
+            for j in 0..steps.to_u64() {
+                let top = prior + (y-prior)*j.to_i32()/steps
+                fill(dc, box(first+j.to_i32(), top, 1, h-scale(5)-top), p.tint)
+            }
+            Gdi.start(dc, first, prior, 0)
+            Gdi.line(dc, x, y)
+        }
+        prior = y
+        first = x
+    }
+    let _ = Gdi.select(dc, old)
+    Gdi.delete(pen)
+}
+
+priv fn details(dc: u64, item: DrawItem, p: Palette) needs { Win, Gdi } {
+    let r = box(0, 0, item.right, item.bottom)
+    let parent = Win.parent(item.window)
+    let font = Win.send(item.window, 49, 0, 0)
+    let data = caption(item.window)
+    if item.id == 160 {
+        if Win.prop(parent, wide("Neutral")) != 0 || Win.number(parent, -21) != 0 {
+            if Win.number(parent,-21) != 0 { glyph(dc,box(0,0,scale(19),r.bottom),0xe896,16,p.alert) }
+            else { art(dc,parent,brand_mark(parent,false),0,0,r.bottom) }
+            draw_text(dc, Win.send(Win.ctrl(parent, 104), 49, 0, 0), box(scale(23), 0, r.right-scale(23), r.bottom), tr(parent,"Downloads"), p.ink, 0)
+        } else { paint_wordmark(dc, parent, r.right, r.bottom) }
+        return
+    }
+    if item.id == 233 { draw_text(dc, font, r, data, if data == batch_hint() { p.sub } else { p.alert }, 0)
+        return }
+    if item.id == 252 { draw_text(dc, font, r, data, p.sub, 0)
+        return }
+    if item.id == 108 || item.id == 214 { draw_text(dc, font, r, data, p.ink, 0)
+        return }
+    if item.id >= 200 && item.id <= 202 {
+        draw_text(dc, font, r, data, if item.id == 200 { p.ink } else { p.sub }, 1)
+        return
+    }
+    if item.id == 124 || item.id == 125 {
+        band(dc, parent, r, p)
+        let status = if item.id == 125 && data.ends_with(" finished") { "All finished" }
+            else if item.id == 125 && r.right < scale(190) && data.ends_with(" queued") { data.replace("Downloading  ·  ", "Active · ") }
+            else { data }
+        draw_text(dc, font, r, status, p.white, if item.id == 125 { 0 } else { 2 })
+        return
+    }
+    if item.id == 205 {
+        if Win.number(parent, -21) == 0 { paint_cat(dc, item) }
+        return
+    }
+    if item.id == 126 || item.id == 127 { paint_wave(dc, item, p) }
+    if item.id == 126 { return }
+    if item.id == 127 {
+        if Win.number(parent, -21) == 0 {
+            if Win.prop(parent, wide("Neutral")) != 0 { paint_cat(dc, item) } else { paint_courier(dc, item, p) }
+        }
+        return
+    }
+    if item.id == 129 { throughput(dc, item, p, data)
+        return }
+    if item.id == 183 || item.id == 184 {
+        draw_text(dc, Win.send(Win.ctrl(parent, 103), 49, 0, 0), r, tr(parent,if item.id == 183 { "Speed" } else { "Action" }), p.sub, 0)
+        return
+    }
+    if item.id == 122 {
+        let empty = data == tr(parent,"No downloads yet")
+        let hint = if empty { "Paste a file link above or send a download from Chrome." }
+            else if data == tr(parent,"No matching files") { "Try another name or clear the search." }
+            else { "" }
+        let room = !hint.is_empty() && r.bottom >= scale(68)
+        let y = r.bottom / 2 - scale(if room { 12 } else { 0 })
+        draw_text(dc, font, box(0, y-scale(12), r.right, scale(24)), data, p.ink, 1)
+        if room { draw_text(dc, Win.send(Win.ctrl(parent, 103), 49, 0, 0), box(0, y+scale(12), r.right, scale(24)), tr(parent,hint), p.sub, 1) }
+        return
+    }
+    let parts = data.split(",")
+    let n = parts.len().to_i32()
+    for i in 0..parts.len() {
+        let left = i.to_i32() * r.right / n
+        let width = (i.to_i32() + 1) * r.right / n - left - scale(3)
+        let amount = std.num.min(1000, std.num.parse_u64(parts[i]) ?? 0).to_i32()
+        fill(dc, box(left, 0, width, r.bottom), p.line)
+        fill(dc, box(left, 0, width * amount / 1000, r.bottom), p.accent)
+    }
+}
+
+priv fn paint_item(w: u64, item: DrawItem, save: bool) needs { Win, Gdi } {
+    let width = item.right - item.left
+    let height = item.bottom - item.top
+    if width < 1 || height < 1 { return }
+    let p = palette(w)
+    let dc = Gdi.memory(item.dc)
+    let bitmap = Gdi.bitmap(item.dc, width, height)
+    let previous = Gdi.select(dc, bitmap)
+    fill(dc, box(0, 0, width, height), p.bg)
+    if save {
+        let buffered = item
+        buffered.dc = dc
+        save_item(w,buffered)
+    } else if item.id >= 380 && item.id <= 383 { notice_item(w,dc,item,p) }
+    else if desktop(w) { paint_desk_item(w,dc,item,p) }
+    else if item.kind == 4 { button(dc, item, p) }
+    else if item.id == 121 { draw_table(dc, item, p) }
+    else { details(dc, item, p) }
+    Gdi.copy(item.dc, item.left, item.top, width, height, dc, 0, 0, 0x00cc0020)
+    let _ = Gdi.select(dc, previous)
+    Gdi.delete(bitmap)
+    Gdi.release(dc)
+}
+
+priv fn signed_coord(n: u64) -> i32 {
+    let raw = (n & 0xffff).to_i32()
+    if raw >= 32768 { raw - 65536 } else { raw }
+}
+
+priv fn hit(w: u64, packed: u64) -> u64 needs { Win } {
+    let rect = Rect {}
+    Win.bounds(w, mut rect)
+    let x = signed_coord(packed)
+    let y = signed_coord(packed >> 16)
+    let main = Win.parent(w) == 0
+    if main && Win.zoom(w) == 0 {
+        let edge = scale(8)
+        let corner = scale(16)
+        let left = x < rect.left + edge
+        let right = x >= rect.right - edge
+        // Extend diagonal grips along each edge, leaving the buttons usable.
+        let top = if left || right { corner } else if desktop(w) { px(5) } else { edge }
+        if y < rect.top + top {
+            return if x < rect.left+corner { 13 } else if x >= rect.right-corner { 14 } else { 12 }
+        }
+        if y >= rect.bottom - (if left || right { corner } else { edge }) {
+            return if x < rect.left+corner { 16 } else if x >= rect.right-corner { 17 } else { 15 }
+        }
+        if left { return 10 }
+        if right { return 11 }
+    }
+    if desktop(w) { return if y < rect.top+menu_height() { 2 } else { 1 } }
+    if y < rect.top + scale(if main { 42 } else { 35 }) { return 2 }
+    1
+}
+
+priv fn frame_min(w: u64) -> Rect needs { Win } {
+    let small = compact_mode(w) || Win.ctrl(w, 121) == 0
+    box(0, 0, scale(if small { 550 } else { 630 }), scale(if small { 320 } else { 360 }))
+}
+
+priv fn compositing(w: u64) -> bool needs { Win } {
+    Win.number(w,-20) & 0x02000000 != 0
+}
+
+// DefWindowProc's modal sizing loop drains the WM_APP layout messages before
+// loop_ui can see them. Keep pointer drags on the normal event loop instead.
+priv fn start_frame_resize(w: u64, edge: u64, point: u64) needs { Win } {
+    let r = client(w)
+    let size = r.right.to_u64() | (r.bottom.to_u64() << 32)
+    if Win.set_prop(w, wide("FrameSize"), size) == 0 { return }
+    if Win.set_prop(w, wide("FrameDrag"), (edge << 32) | (point & 0xffffffff)) == 0 {
+        let _ = Win.remove_prop(w, wide("FrameSize"))
+        return
+    }
+    Win.capture(w)
+    // WS_EX_COMPOSITED gives the frame and every child one shared back
+    // buffer during the drag. Restore the rounded region on capture loss.
+    Win.set_number(w,-20,Win.number(w,-20) | 0x02000000)
+    let _ = Win.window_region(w,0,0)
+}
+
+priv fn frame_shape(w: u64) needs { Win, Gdi } {
+    let r = client(w)
+    let d = scale(24)
+    let shape = if Win.zoom(w) != 0 { 0u64 } else { Gdi.rounded_region(0,0,r.right+1,r.bottom+1,d,d) }
+    if Win.window_region(w,shape,0) == 0 && shape != 0 { Gdi.delete(shape) }
+}
+
+priv fn display_changed(w: u64, dpi: i32, r: Rect, resolution: bool) needs { Win } {
+    let area = work_area(Win.rect_monitor(r,2))
+    let next = fit_dpi(dpi,area)
+    if dpi > 0 && next != Win.dpi() {
+        Win.set_dpi(next)
+        flag(w,"ScaleChanged",true)
+        Win.post(w,0x8002,0,0)
+    }
+    if Win.minimized(w) != 0 || Win.prop(w,wide("FrameDrag")) != 0 { return }
+    if Win.zoom(w) != 0 {
+        Win.place(w,0,area.left,area.top,area.right-area.left,area.bottom-area.top,0x14)
+    } else if resolution || next != dpi {
+        // A resolution change can leave the close button beyond the new edge.
+        let width = std.num.min(area.right-area.left,r.right-r.left)
+        let height = std.num.min(area.bottom-area.top,r.bottom-r.top)
+        let x = std.num.max(area.left,std.num.min(r.left,area.right-width))
+        let y = std.num.max(area.top,std.num.min(r.top,area.bottom-height))
+        Win.place(w,0,x,y,width,height,0x14)
+    } else { Win.place(w,0,r.left,r.top,r.right-r.left,r.bottom-r.top,0x14) }
+}
+
+priv fn drag_frame(w: u64, drag: u64, point: u64, cancel: bool) needs { Win } {
+    let r = Rect {}
+    Win.bounds(w, mut r)
+    let edge = drag >> 32
+    let left = edge == 10 || edge == 13 || edge == 16
+    let right = edge == 11 || edge == 14 || edge == 17
+    let top = edge >= 12 && edge <= 14
+    let bottom = edge >= 15
+    // Captured coordinates are client-relative, even when outside the frame.
+    let dx = if cancel { 0 } else { r.left + signed_coord(point) - signed_coord(drag) }
+    let dy = if cancel { 0 } else { r.top + signed_coord(point >> 16) - signed_coord(drag >> 16) }
+    let size = Win.prop(w, wide("FrameSize"))
+    let minimum = frame_min(w)
+    let width = std.num.max(minimum.right, (size & 0xffffffff).to_i32() + (if left { -dx } else if right { dx } else { 0 }))
+    let height = std.num.max(minimum.bottom, (size >> 32).to_i32() + (if top { -dy } else if bottom { dy } else { 0 }))
+    if width == r.right-r.left && height == r.bottom-r.top { return }
+    // The opposite edge and minimum have already been applied. Avoid the
+    // primary monitor's default tracking limit on a spanning window.
+    Win.place(w, 0, if left { r.right-width } else { r.left }, if top { r.bottom-height } else { r.top }, width, height, 0x41c)
+}
+
+priv fn cancel_frame_resize(w: u64) -> bool needs { Win } {
+    let drag = Win.prop(w, wide("FrameDrag"))
+    if drag == 0 { return false }
+    if Win.zoom(w) == 0 && Win.minimized(w) == 0 { drag_frame(w, drag, 0, true) }
+    Win.release_mouse()
+    true
+}
+
+@c_fn("bdm_window")
+pub fn window_proc(w: u64, msg: u32, a: u64, b: u64) -> u64 {
+    provide { Win, Gdi, std.Unsafe } {
+        match msg {
+            0x83 | 0x85 => 0
+            0x86 => Win.def(w, msg, a, std.u64.MAX)
+            0x84 => hit(w, b)
+            0xa1 => {
+                if a >= 10 && a <= 17 && Win.parent(w) == 0 && Win.zoom(w) == 0 {
+                    start_frame_resize(w, a, b)
+                    return 0
+                }
+                Win.def(w, msg, a, b)
+            }
+            0x200 | 0x202 => {
+                let drag = Win.prop(w, wide("FrameDrag"))
+                if drag == 0 { return Win.def(w, msg, a, b) }
+                if (msg == 0x202 || a & 1 != 0) && Win.zoom(w) == 0 && Win.minimized(w) == 0 {
+                    drag_frame(w, drag, b, false)
+                }
+                if msg == 0x202 { Win.release_mouse() }
+                0
+            }
+            0x1f => {
+                let _ = cancel_frame_resize(w)
+                Win.def(w, msg, a, b)
+            }
+            0x215 => {
+                if Win.remove_prop(w, wide("FrameDrag")) != 0 {
+                    let _ = Win.remove_prop(w, wide("FrameSize"))
+                    frame_shape(w)
+                    Win.post(w,0x8002,1,0)
+                }
+                Win.def(w, msg, a, b)
+            }
+            // Keyboard sizing and title bar snapping still use the system loop.
+            0x232 => {
+                Win.post(w, 0x8002, 0, 0)
+                Win.def(w, msg, a, b)
+            }
+            0x24 => {
+                if Win.parent(w) == 0 {
+                    let data = std.ffi.MutPtr.from_raw<i32>(b)
+                    let minimum = frame_min(w)
+                    data.write_at(6, minimum.right)
+                    data.write_at(7, minimum.bottom)
+                    let info = Vec.filled<i32>(10, 0)
+                    info[0] = 40
+                    if Win.monitor_info(Win.monitor(w, 2), mut info.items.slice_mut(0, 10)) != 0 {
+                        data.write_at(2, info[7] - info[5])
+                        data.write_at(3, info[8] - info[6])
+                        data.write_at(4, info[5] - info[1])
+                        data.write_at(5, info[6] - info[2])
+                    }
+                }
+                0
+            }
+            0x2b => {
+                let item = std.ffi.Ptr.from_raw<DrawItem>(b).read()
+                if item.id == 121 && item.action == 4 && Win.prop(item.window,wide("PaintingRows")) != 0 { return 1 }
+                paint_item(w, item, false)
+                1
+            }
+            0x2c => {
+                let data = std.ffi.MutPtr.from_raw<u32>(b)
+                data.write_at(4, scale(34).to_u32())
+                1
+            }
+            0x14 => { if compositing(w) { background(w,a) }
+                else { buffered_paint(a,client(w)) { dc => background(w,dc) } }
+                1 }
+            0x133 | 0x134 | 0x135 | 0x138 => {
+                let id = Win.id(b)
+                if id == 121 { return Gdi.stock(5) }
+                let p = palette(w)
+                let bg = if id == 103 || id == 230 || (id == 130 && desktop(w)) { p.soft } else { p.bg }
+                Gdi.color(a, p.ink)
+                Gdi.bg(a, bg)
+                Gdi.brush_color(a, bg)
+                Gdi.stock(18)
+            }
+            0x111 => {
+                let id = a & 0xffff
+                let notice = a >> 16
+                if id == 121 {
+                    if notice == 1 || notice == 2 { Win.post(w, 0x8001, if notice == 2 { 123 } else { 121 }, 0) }
+                } else if id == 130 || id == 103 {
+                    if notice == 0x300 {
+                        if Win.text_length(b) == 0 { Win.invalidate(b, 0, 1) }
+                        if id == 130 { Win.post(w, 0x8001, 130, 0) }
+                    }
+                } else if id != 103 && notice == 0 { Win.post(w, 0x8001, id, 0) }
+                0
+            }
+            5 => {
+                if a == 1 || Win.parent(w) != 0 { return 0 }
+                if Win.prop(w,wide("FrameDrag")) != 0 {
+                    flag(w,"FrameChanged",true)
+                    return 0
+                }
+                frame_shape(w)
+                Win.post(w, 0x8002, 0, 0)
+                0 }
+            0x1a => { high_contrast(w)
+                Win.post(w, 0x8002, 0, 0)
+                Win.invalidate(w, 0, 1)
+                0 }
+            0x10 => { Win.post(w, 0x8003, 0, 0)
+                0 }
+            0x7e => {
+                let r = Rect {}
+                Win.bounds(w,mut r)
+                display_changed(w,Win.window_dpi(w),r,true)
+                0
+            }
+            0x2e0 => {
+                if b != 0 { display_changed(w,(a & 0xffff).to_i32(),std.ffi.Ptr.from_raw<Rect>(b).read(),false) }
+                0
+            }
+            _ => Win.def(w, msg, a, b)
+        }
+    }
+}
