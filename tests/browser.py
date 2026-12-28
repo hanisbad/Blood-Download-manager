@@ -23,7 +23,7 @@ ID = "macpeeljecjfhgmoalgpfckgnjemkdfb"
 class BrowserFile(File):
     def do_GET(self):
         if self.path == "/favicon.ico":
-            icon = (ROOT / "assets" / "icon16.png").read_bytes()
+            icon = (ROOT / "src/assets/icon16.png").read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(icon)))

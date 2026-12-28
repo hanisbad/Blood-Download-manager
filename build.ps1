@@ -13,21 +13,24 @@ $oldCc = $env:BLOOD_CC
 try {
     $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:ProgramFiles\LLVM\bin;$oldPath"
     $env:BLOOD_CC = 'clang'
-    $version = [regex]::Match((Get-Content -Raw package.blood), 'version:\s*"([0-9.]+)"').Groups[1].Value
+    $version = [regex]::Match((Get-Content -Raw src/package.blood), 'version:\s*"([0-9.]+)"').Groups[1].Value
     if (!$version) { throw 'Missing package version' }
     New-Item -ItemType Directory -Force -Path dist,dist\chrome,dist\firefox,dist\locales,dist\docs,dist\notices,release | Out-Null
     if (!$PackageOnly) {
-        foreach ($action in 'test','check','lint') {
-            & blood $action
-            if ($LASTEXITCODE) { throw "blood $action failed" }
-        }
-        & blood build -o dist\BloodDM.exe
-        if ($LASTEXITCODE) { throw 'blood build failed' }
+        Push-Location src
+        try {
+            foreach ($action in 'test','check','lint') {
+                & blood $action
+                if ($LASTEXITCODE) { throw "blood $action failed" }
+            }
+            & blood build -o "$PSScriptRoot\dist\BloodDM.exe"
+            if ($LASTEXITCODE) { throw 'blood build failed' }
+        } finally { Pop-Location }
 
         # Build the optional torrent module separately to isolate vcpkg's environment.
         $peerArgs = @('-Cache', $PeerCache, '-Destination', "$PSScriptRoot\dist")
         if ($VcpkgRoot) { $peerArgs += @('-VcpkgRoot', $VcpkgRoot) }
-        & pwsh -NoProfile -File "$PSScriptRoot\peer\build.ps1" @peerArgs
+        & pwsh -NoProfile -File "$PSScriptRoot\src\peer\build.ps1" @peerArgs
         if ($LASTEXITCODE) { throw 'BloodPeer build failed' }
     }
     foreach ($required in 'dist\BloodDM.exe','dist\BloodPeer.dll','notices\BloodPeer.txt') {
@@ -52,10 +55,10 @@ try {
     }
     $assets += Get-ChildItem -File -LiteralPath locales -Filter '*.json' | Where-Object Name -notin 'browser.json','guide.json' | ForEach-Object { "locales/$($_.Name)" }
     foreach ($file in $assets) { Copy-Item -LiteralPath $file -Destination "dist/$file" -Force }
-    $code = @('.gitignore','.gitattributes','AGENTS.md','PRODUCT.md','DESIGN.md','build.ps1','blood-lint.json','ui_scale.c')
-    $code += Get-ChildItem -File -Filter *.blood | ForEach-Object { $_.Name }
+    $code = @('.gitignore','.gitattributes','PRODUCT.md','DESIGN.md','build.ps1','src/blood-lint.json','src/ui_scale.c')
+    $code += Get-ChildItem -LiteralPath src -File -Filter *.blood | ForEach-Object { "src/$($_.Name)" }
     $code += @('locales/generate.mjs','locales/guides.mjs','locales/README.md','locales/browser.json','locales/guide.json')
-    foreach ($folder in 'assets','tests','peer','installer') {
+    foreach ($folder in 'src/assets','tests','src/peer','installer') {
         $code += Get-ChildItem -File -LiteralPath $folder | ForEach-Object { "$folder/$($_.Name)" }
     }
 

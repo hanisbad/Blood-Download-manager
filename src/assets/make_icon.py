@@ -1,4 +1,4 @@
-"""Run uv run --no-project --with resvg-py==0.2.6 assets/make_icon.py.
+"""Run uv run --no-project --with resvg-py==0.2.6 src/assets/make_icon.py.
 
 Compile both app identities. Keep the two extensions' shell icons in sync.
 """
@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import resvg_py
 
 root = Path(__file__).resolve().parent
+project = root.parents[1]
 ET.register_namespace("", "http://www.w3.org/2000/svg")
 
 
@@ -18,7 +19,7 @@ def render(name, width, height):
 
 
 for extension in ("chrome", "firefox"):
-    (root.parent / extension / "wordmark.svg").write_bytes((root / "wordmark.svg").read_bytes())
+    (project / extension / "wordmark.svg").write_bytes((root / "wordmark.svg").read_bytes())
 
 # The executable and installer must be safe before any appearance selection.
 for source, stem, ico in (("mark", "icon", "blooddm"), ("mark-red", "red", "red")):
@@ -30,7 +31,7 @@ for source, stem, ico in (("mark", "icon", "blooddm"), ("mark-red", "red", "red"
             (root / f"{stem}{size}.png").write_bytes(data)
             if stem == "icon" or size in (16,32):
                 for extension in ("chrome", "firefox"):
-                    (root.parent / extension / f"{stem}{size}.png").write_bytes(data)
+                    (project / extension / f"{stem}{size}.png").write_bytes(data)
     with (root / f"{ico}.ico").open("wb") as out:
         out.write(struct.pack("<HHH", 0, 1, len(items)))
         pos = 6 + 16 * len(items)

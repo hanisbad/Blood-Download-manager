@@ -60,6 +60,10 @@ Speed depends on the source, network and disk. See the [recorded MDM comparisons
 
 ## Build and test
 
+The Blood package lives in `src/`. Its entry point is `src/main.blood`. The optional C++ torrent module lives in `src/peer/`. Python is used for tests and artwork generation. You can run the app without Python.
+
+Run the following commands from the repository root. For individual `blood check`, `blood test` or `blood lint` commands, switch to `src/` first.
+
 The source archive includes the editable assets, generated Blood modules, browser packages, tests and installer sources. Use Windows x64, PowerShell 7, Blood 0.0.25, LLVM/Clang and a Visual Studio C++ build environment. The first full build downloads the pinned vcpkg source and torrent dependencies and can need significant temporary space. The NSIS setup builder described in `installer/README.md` in the source archive checks the compiler archive before extracting it.
 
 ```powershell
@@ -76,6 +80,6 @@ The optional command line accepts a URL, new destination, connection limit from 
 .\dist\BloodDM.exe --get "https://www.rfc-editor.org/rfc/rfc9110.txt" ".\rfc9110.txt" 32 | Out-Host
 ```
 
-Run the [controlled checks](docs/verification.md) from the source tree. For translations see `locales/README.md` in the source archive. To regenerate the desktop artwork, run `uv run --no-project --with resvg-py==0.2.6 assets/make_classic.py` and `uv run --no-project --with resvg-py==0.2.6 assets/make_icon.py`. Refresh the extension icons in both browser folders together.
+Run the [controlled checks](docs/verification.md) from the source tree. For translations see `locales/README.md` in the source archive. To regenerate the desktop artwork, run `uv run --no-project --with resvg-py==0.2.6 src/assets/make_classic.py` and `uv run --no-project --with resvg-py==0.2.6 src/assets/make_icon.py`. The second command also refreshes the icons in both browser folders.
 
 The [MIT license](LICENSE) covers this project. Third-party notices are in `notices`.

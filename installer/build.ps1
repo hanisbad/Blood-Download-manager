@@ -9,7 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root dist
 $work = Join-Path $root .controlled
 $stage = Join-Path $work ("nsis-" + [guid]::NewGuid())
-$version = [regex]::Match((Get-Content -Raw "$root/package.blood"), 'version:\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
+$version = [regex]::Match((Get-Content -Raw "$root/src/package.blood"), 'version:\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
 if (!$version) { throw 'Missing package version' }
 $outDir = if ($TestMode) { $work } else { Join-Path $root release }
 $outName = if ($TestMode) { 'BloodDM-test-setup.exe' } else { "BloodDM-$version-setup-x64.exe" }
@@ -108,7 +108,7 @@ function Write-BloodArtwork([string]$theme, [string]$mark) {
             $preview.Save("$stage/$layout-$theme.bmp",[Drawing.Imaging.ImageFormat]::Bmp)
         } finally { $canvas.Dispose(); $preview.Dispose(); $shot.Dispose() }
     }
-    $icon = [Drawing.Image]::FromFile("$root/assets/${mark}128.png")
+    $icon = [Drawing.Image]::FromFile("$root/src/assets/${mark}128.png")
     $panel = [Drawing.Bitmap]::new(328,628,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $g = [Drawing.Graphics]::FromImage($panel)
     $fill = [Drawing.Drawing2D.LinearGradientBrush]::new(

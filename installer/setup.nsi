@@ -54,8 +54,8 @@ Var ChromeBox
 Var FirefoxBox
 Var Upgrade
 Var FinishText
-!define MUI_ICON "..\assets\blooddm.ico"
-!define MUI_UNICON "..\assets\blooddm.ico"
+!define MUI_ICON "..\src\assets\blooddm.ico"
+!define MUI_UNICON "..\src\assets\blooddm.ico"
 !define MUI_LANGDLL_ALLLANGUAGES
 !define MUI_LANGDLL_WINDOWTITLE "${PRODUCT}"
 !define MUI_LANGDLL_INFO "Language"
@@ -268,8 +268,8 @@ Function LayoutPage
   ${EndIf}
   InitPluginsDir
   ${If} $CatIcon == ""
-    File "/oname=$PLUGINSDIR\cat.ico" "..\assets\blooddm.ico"
-    File "/oname=$PLUGINSDIR\blood.ico" "..\assets\red.ico"
+    File "/oname=$PLUGINSDIR\cat.ico" "..\src\assets\blooddm.ico"
+    File "/oname=$PLUGINSDIR\blood.ico" "..\src\assets\red.ico"
     File "/oname=$PLUGINSDIR\classic-neutral.bmp" "${STAGE}\classic-neutral.bmp"
     File "/oname=$PLUGINSDIR\modern-neutral.bmp" "${STAGE}\modern-neutral.bmp"
     File "/oname=$PLUGINSDIR\classic-blood.bmp" "${STAGE}\classic-blood.bmp"
@@ -506,13 +506,13 @@ Section "${PRODUCT}"
   ${EndIf}
   ; Never patch the program binary. Choose a standalone icon for the
   ; installer-owned shortcut and preserve it during a normal upgrade.
-  File "/oname=cat.ico" "..\assets\blooddm.ico"
-  File "/oname=red.ico" "..\assets\red.ico"
+  File "/oname=cat.ico" "..\src\assets\blooddm.ico"
+  File "/oname=red.ico" "..\src\assets\red.ico"
   ${If} $Theme == "blood"
-    File "/oname=BloodDM.ico" "..\assets\red.ico"
+    File "/oname=BloodDM.ico" "..\src\assets\red.ico"
   ${ElseIf} $Theme == "neutral"
   ${OrIfNot} ${FileExists} "$INSTDIR\BloodDM.ico"
-    File "/oname=BloodDM.ico" "..\assets\blooddm.ico"
+    File "/oname=BloodDM.ico" "..\src\assets\blooddm.ico"
   ${EndIf}
   StrCpy $ShortcutIcon "$INSTDIR\BloodDM.ico"
   WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$ShortcutIcon"

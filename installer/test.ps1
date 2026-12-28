@@ -76,7 +76,7 @@ foreach ($entry in $catalog.available) {
     }
     $previousTheme = $themeChoice
     $expectedIcon = if ($themeChoice.StartsWith('blood|')) { 'red' } else { 'blooddm' }
-    Assert-BloodSetup ((Get-FileHash "$root\assets\$expectedIcon.ico").Hash -eq (Get-FileHash "$install\BloodDM.ico").Hash) 'Incorrect shortcut icon'
+    Assert-BloodSetup ((Get-FileHash "$root\src\assets\$expectedIcon.ico").Hash -eq (Get-FileHash "$install\BloodDM.ico").Hash) 'Incorrect shortcut icon'
     # Shell.Application preserves the Unicode path through IShellLinkW.
     $linkCheck = (New-Object -ComObject Shell.Application).NameSpace($install).ParseName("Blood Test.lnk").GetLink
     $iconPath = ""

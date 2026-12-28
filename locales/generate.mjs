@@ -44,7 +44,7 @@ ${text}
     }
 }
 `;
-const target = file("../localization_data.blood");
+const target = file("../src/localization_data.blood");
 if (process.argv.includes("--check")) deepStrictEqual(readFileSync(target, "utf8").replaceAll("\r\n","\n"), out);
 else writeFileSync(target, out);
 // One reviewed source for the two offline browser packages.

@@ -67,9 +67,11 @@ Run the following from the extracted **source** tree in PowerShell 7 with the ap
 
 ```powershell
 node locales/generate.mjs --check
+Push-Location src
 blood check
 blood test
 blood lint
+Pop-Location
 node --test tests/extensions.cjs
 pwsh -NoProfile -File tests/controlled.ps1
 py -B tests/large_compare.py --blood-only --blood dist/BloodDM.exe --size-gib 1 --runs 6 --report .controlled/measurements.json

@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "release"
-VERSION = re.search(r'version:\s*"([0-9.]+)"', (ROOT / "package.blood").read_text()).group(1)
+VERSION = re.search(r'version:\s*"([0-9.]+)"', (ROOT / "src/package.blood").read_text()).group(1)
 PREFIX = f"BloodDM-{VERSION}-"
 BINS = {"BloodDM.exe", "BloodPeer.dll"}
 
@@ -60,12 +60,17 @@ def main():
         portable = verify_files(distro, False)
         source = verify_files(src, True)
         assert portable - source == BINS
-        assert {"package.blood", "build.ps1", "installer/setup.nsi", "installer/build.ps1",
-                "installer/test.ps1", "tests/release.py", "tests/controlled.ps1", "assets/blooddm.ico",
-                "assets/red.ico", "assets/mark-red.svg", "assets/courier.svg", "assets/cat.svg",
+        assert {"src/package.blood", "src/main.blood", "src/blood-lint.json", "src/ui_scale.c",
+                "build.ps1", "installer/setup.nsi", "installer/build.ps1", "installer/test.ps1",
+                "tests/release.py", "tests/controlled.ps1", "src/assets/blooddm.ico",
+                "src/assets/red.ico", "src/assets/mark-red.svg", "src/assets/courier.svg", "src/assets/cat.svg",
                 "tests/layout_shots.py", "tests/phases.py", "tests/installed.py",
-                "peer/loader.c", "peer/peer.cpp", "locales/generate.mjs", "locales/browser.json"} <= source
-        assert {p.name for p in ROOT.glob("*.blood")} <= source
+                "src/peer/loader.c", "src/peer/abi.h", "src/peer/peer.cpp", "src/peer/build.ps1",
+                "locales/generate.mjs", "locales/browser.json"} <= source
+        assert not list(ROOT.glob("*.blood")), "Blood sources belong in src/"
+        modules = {p.relative_to(ROOT).as_posix() for p in (ROOT / "src").rglob("*.blood")}
+        assert {name for name in source if name.endswith(".blood")} == modules
+        assert "AGENTS.md" not in source
         assert {"LICENSE", "README.md", "docs/verification.md", "docs/browser-install.html",
                 "docs/browser-install.md", "notices/BloodPeer.txt", "locales/languages.json"} <= portable
         assert {f"docs/layout-{layout}-{theme}.png" for layout in ("classic","modern")
@@ -84,7 +89,7 @@ def main():
             files.update(["manifest.json", manifest["action"]["default_popup"], "worker.js", "popup.js",
                           "messages.js", "wordmark.svg", "red16.png", "red32.png"])
             for mark in ("icon16.png", "icon32.png", "red16.png", "red32.png", "wordmark.svg"):
-                assert distro.read(browser + "/" + mark) == src.read("assets/" + mark)
+                assert distro.read(browser + "/" + mark) == src.read("src/assets/" + mark)
             assert {f"{browser}/{item}" for item in files} <= portable
         languages = json.loads(distro.read("locales/languages.json"))["available"]
         assert len(languages) == 12

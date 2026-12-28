@@ -94,7 +94,7 @@ def upgrade(out):
         assert proc.wait(10) == 0
         assert (DEST/"layout.txt").read_bytes() == before
         assert (DEST/"theme.txt").read_text().startswith("blood|")
-        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"assets/red.ico").read_bytes()
+        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"src/assets/red.ico").read_bytes()
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -174,7 +174,7 @@ def run(out):
         assert (DEST/"language.txt").read_text() == "en"
         assert (DEST/"layout.txt").read_text().startswith("modern|")
         assert (DEST/"theme.txt").read_text().startswith("blood|")
-        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"assets/red.ico").read_bytes()
+        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"src/assets/red.ico").read_bytes()
         assert (DEST/"Blood Test.lnk").is_file()
         for item in ("BloodDM.exe", "chrome/manifest.json", "firefox/manifest.json", "docs/browser-install.html"):
             assert sha256((ROOT/"dist"/item).read_bytes()).digest() == sha256((DEST/item).read_bytes()).digest()

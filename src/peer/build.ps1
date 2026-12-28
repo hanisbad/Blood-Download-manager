@@ -1,10 +1,10 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$Cache = "$PSScriptRoot\..\.peer-cache",
+    [string]$Cache = "$PSScriptRoot\..\..\.peer-cache",
     [string]$VcpkgRoot,
-    [string]$Destination = "$PSScriptRoot\..\dist",
-    [string]$Notices = "$PSScriptRoot\..\notices"
+    [string]$Destination = "$PSScriptRoot\..\..\dist",
+    [string]$Notices = "$PSScriptRoot\..\..\notices"
 )
 $ErrorActionPreference = 'Stop'
 $revision = 'd7d5eee2611cd25a114e65ac4d148738f206be81'
@@ -44,7 +44,7 @@ if ($LASTEXITCODE) { throw 'libtorrent build failed' }
 $cm = Get-ChildItem "$base\downloads\tools\cmake-*\*\bin\cmake.exe" -File |
     Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (!$cm) { $cm = (Get-Command cmake.exe).Source }
-$build = "$Cache\peerbuild"
+$build = "$Cache\build\peer"
 & $cm -S $PSScriptRoot -B $build -G 'Visual Studio 17 2022' -A x64 `
     "-DCMAKE_TOOLCHAIN_FILE=$base\scripts\buildsystems\vcpkg.cmake" `
     "-DVCPKG_OVERLAY_TRIPLETS=$tripletDir" '-DVCPKG_TARGET_TRIPLET=x64-blood' `

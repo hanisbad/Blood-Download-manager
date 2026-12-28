@@ -1,6 +1,6 @@
 """Generate the compact desktop toolbar from original paths. No external asset download.
 
-uv run --no-project --with resvg-py==0.2.6 assets/make_classic.py
+uv run --no-project --with resvg-py==0.2.6 src/assets/make_classic.py
 """
 import base64
 from pathlib import Path
