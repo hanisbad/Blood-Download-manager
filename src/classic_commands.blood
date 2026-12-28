@@ -19,7 +19,7 @@ priv fn reset_desk(mut a: App) needs { Win } {
     invalidate_grid(w)
 }
 
-priv fn desk_command(mut a: App, id: u64, m: Meter) needs { Win, Shell, Disk, Bridge, std.sys.Fs } {
+priv fn desk_command(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Shell, Disk, Bridge, std.sys.Fs } {
     let w = a.view.w
     if id == 341 {
         file_mode(mut a.view,false)
@@ -64,7 +64,6 @@ priv fn desk_command(mut a: App, id: u64, m: Meter) needs { Win, Shell, Disk, Br
         }
         304 | 305 | 307 | 338 => {
             row_action(mut a,if id == 304 { 115 } else if id == 305 { 116 } else if id == 307 { 117 } else { 123 },m)
-            persist(mut a)
         }
         306 | 313 => { pause_all(mut a,m)
             persist(mut a) }
@@ -92,7 +91,8 @@ priv fn desk_command(mut a: App, id: u64, m: Meter) needs { Win, Shell, Disk, Br
                 }
             }
             if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
-            persist(mut a)
+            // The jobs already exist on disk. The scheduler saves the
+            // running state in one pass after starting their I/O.
         }
         315 | 316 | 347 => {
             if id == 315 { a.view.preview = !a.view.preview
@@ -125,11 +125,9 @@ priv fn desk_command(mut a: App, id: u64, m: Meter) needs { Win, Shell, Disk, Br
             if i >= a.lib.jobs.len() { return }
             let job = a.lib.jobs[i]
             if job.state == "Paused" || job.state == "Queued" || job.state == "Failed" {
-                a.next_job = job.id
                 a.lib.jobs[i].state = "Queued"
                 a.lib.jobs[i].detail = ""
                 if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
-                persist(mut a)
             }
         }
         348 => { a.view.category = 0

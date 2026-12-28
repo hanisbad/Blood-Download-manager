@@ -163,7 +163,7 @@ test "large slow-start transfers stay bounded and adapt reads" {
 
 test "the initial long read is split only at unwritten ticket boundaries" {
     let j = Journal { tag: "x", id: 1, size: 100000003, written: Vec.filled<u64>(17, 0) }
-    let p = plan_ranges(j, 8, true)
+    let p = plan_ranges(j, 8, true, 8)
     assert claim_span(mut p, 0)
     p.live[0].head = 3
     for i in 1..8 { assert claim_span(mut p, i) }
@@ -177,11 +177,47 @@ test "the initial long read is split only at unwritten ticket boundaries" {
     }
     j.written[4] = boundary(j.size,17,5)-boundary(j.size,17,4)
     j.written[8] = 4096
-    let resumed = plan_ranges(j, 4, false)
+    let resumed = plan_ranges(j, 4, false, 4)
     for span in resumed.pending {
         assert span.head != 4 && (span.head > 4 || span.end <= 4)
         assert span.head >= 8 || span.end <= 8
     }
+}
+
+test "resume groups only contiguous missing sections and respects the origin share" {
+    let j = Journal { id: 8, tag: "stable", size: 16777216, written: Vec.filled<u64>(32,0) }
+    for i in 0..8 { j.written[i] = 524288 }
+    let n = resume_requests(12582912,2,8,90)
+    assert n == 2
+    assert resume_requests(12582912,2,8,10) == 4
+    assert resume_requests(268435456,2,4,90) == 4
+    let p = plan_ranges(j,8,false,n)
+    assert p.pending.len() == 2 && !p.split_live
+    assert p.pending[0].head == 8 && p.pending[0].end == 20
+    assert p.pending[1].head == 20 && p.pending[1].end == 32
+    j.written[20] = 4096
+    j.written[23] = 524288
+    let gaps = plan_ranges(j,8,false,n)
+    assert gaps.pending.len() == 3
+    assert gaps.pending[0].head == 8 && gaps.pending[0].end == 20
+    assert gaps.pending[1].head == 20 && gaps.pending[1].end == 23
+    assert gaps.pending[2].head == 24 && gaps.pending[2].end == 32
+}
+
+test "large reads allow for block size and setup before replacing a stalled request" {
+    assert !overdue_read(4194304,8192,100,2347)
+    assert overdue_read(4194304,8192,100,2348)
+    assert !overdue_read(1048576,32768,0,1199)
+    assert !overdue_read(1048576,0,0,5000)
+}
+
+test "a faster response can lower an earlier origin setup estimate" {
+    let info = OriginStats { key: "host", rtt: 750 }
+    let m = new_meter()
+    m.done.store(1048576,.Release)
+    m.setup.store(50,.Release)
+    learn_origin(mut info,42,10,m,true)
+    assert info.rtt == 575
 }
 
 test "high latency ramp waits for settled sustained throughput" {
@@ -207,7 +243,7 @@ test "direct resume accepts aligned offsets and an odd completed tail only" {
 
 test "new range workers start with disjoint requests of comparable length" {
     let j = Journal { id: 1, tag: "stable", size: 268435477, written: Vec.filled<u64>(35,0) }
-    let p = plan_ranges(j,8,true)
+    let p = plan_ranges(j,8,true,8)
     spread_first(mut p,8)
     let cursor: u64 = 0
     for slot in 0..8 {
@@ -218,4 +254,30 @@ test "new range workers start with disjoint requests of comparable length" {
         cursor = range.end
     }
     assert cursor == 35
+}
+
+test "GitHub updates accept only stable numeric releases and compare components" {
+    assert stable_version("{\"tag_name\":\"v0.10.1\",\"draft\":false,\"prerelease\":false,\"assets\":[]}") == "0.10.1"
+    assert stable_version("{\"tag_name\":\"v1.0.0\",\"draft\":true,\"prerelease\":false}").is_empty()
+    assert stable_version("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":true}").is_empty()
+    assert stable_version("{}").is_empty()
+    assert newer("0.10.0","0.9.9") && newer("1.0.0","0.9.9") && newer("0.6.1","0.6.0")
+    assert !newer("0.6.1","0.6.1") && !newer("0.6.0","0.6.1")
+    for bad in ["1", "1.2", "1.2.3-rc1", "0.7.0/other", "1.2.3.4", "2.01.1", "65536.0.0"] {
+        assert !newer(bad,"0.0.1")
+    }
+    assert update_due(1,0) && update_due(1,2) && !update_due(86400,1) && update_due(86401,1)
+}
+
+test "short tails use the established response and exclude previously saved bytes" {
+    assert finishing_soon(2000000,0,1000000,800,550,1)
+    assert !finishing_soon(2000000,0,1000000,800,50,1)
+    assert finishing_soon(2000000,0,1000000,800,220,3)
+    assert !finishing_soon(2000000,0,1000000,800,220,1)
+    assert finishing_soon(10000000,0,9800000,1000,5,1)
+    assert !finishing_soon(10000000,0,5000000,1000,5,1)
+    assert !finishing_soon(10000000,9700000,9800000,1000,5,1)
+    assert finishing_soon(10000000,0,9000000,1000,200,1)
+    assert !finishing_soon(10000000,0,9000000,0,200,1)
+    assert !finishing_soon(10000000,0,0,1000,200,1)
 }

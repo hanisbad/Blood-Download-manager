@@ -73,13 +73,19 @@ priv fn published_sha(body: str, key: str, size: u64) -> str {
 // This separate session has short timeouts and will not follow a redirect.
 priv fn media_info(key: str, m: Meter) -> str needs { Http, Native } {
     if key.is_empty() || m.stop.load(.Acquire) { return "" }
+    let service = Endpoint { secure: true, host: "www.mediafire.com", port: 443,
+        path: "/api/1.5/file/get_info.php?quick_key=$key&response_format=json" }
+    public_json(service,m,32768)
+}
+
+// Both endpoints are fixed HTTPS services. Never follow a redirect or
+// accept an unbounded response from a metadata service.
+priv fn public_json(service: Endpoint, m: Meter, capacity: u64) -> str needs { Http, Native } {
     let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
     if session == 0 { return "" }
     defer Http.close(session)
     let _ = Http.timeouts(session, 1500, 1800, 1800, 2500)
     if Http.option(session, 88, Count { value: 0 }, 4) == 0 { return "" }
-    let service = Endpoint { secure: true, host: "www.mediafire.com", port: 443,
-        path: "/api/1.5/file/get_info.php?quick_key=$key&response_format=json" }
     let conn = Http.connect(session, wide(service.host), service.port, 0)
     if conn == 0 { return "" }
     defer Http.close(conn)
@@ -87,12 +93,12 @@ priv fn media_info(key: str, m: Meter) -> str needs { Http, Native } {
     if r == 0 { return "" }
     defer Http.close(r)
     if status_code(r) != 200 || !plain(r) { return "" }
-    let buf = Vec.filled<u8>(32768, 0)
+    let buf = Vec.filled<u8>(capacity, 0)
     let used = Count {}
     let n: u64 = 0
     let deadline = Native.ticks() + 2500
-    while n < 32768 && !m.stop.load(.Acquire) && Native.ticks() <= deadline {
-        if Http.read(r, mut buf.items.slice_mut(n, 32768), (32768 - n).to_u32(), mut used) == 0 { return "" }
+    while n < capacity && !m.stop.load(.Acquire) && Native.ticks() <= deadline {
+        if Http.read(r, mut buf.items.slice_mut(n, capacity), (capacity - n).to_u32(), mut used) == 0 { return "" }
         if used.value == 0 {
             return std.text.from_utf8_slice(buf[0..n]) ?? ""
         }

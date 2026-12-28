@@ -15,21 +15,43 @@ priv struct Ranges {
     split_live: bool
 }
 
-priv fn plan_ranges(j: Journal, width: u64, seeded: bool) -> Ranges {
+// A small resume needs one round of parallel requests on a slow link.
+// Larger holes leave enough pending work for faster lanes to claim.
+priv fn resume_requests(bytes: u64, initial: u64, ceiling: u64, setup: u64) -> u64 {
+    let lanes = if setup < 50 { 2*initial } else { initial }
+    let chunks = if bytes > 0 { 1+(bytes-1)/8388608 } else { 0u64 }
+    std.num.min(ceiling,std.num.max(lanes,chunks))
+}
+
+priv fn plan_ranges(j: Journal, width: u64, seeded: bool, requests: u64) -> Ranges {
     let plan = Ranges { live: Vec.filled<Span>(width, Span {}), split_live: seeded && j.size >= 1048576 }
     // A resumed file has already paid for the metadata request. Issue
     // disjoint bounded spans so the requested ranges exclude every saved byte.
     let count = j.written.len()
-    let max_run = if plan.split_live || width == 1 { count } else { std.num.max(1u64, count / (width * 2)) }
+    let missing: u64 = 0
     let i: u64 = 0
     while i < count {
         let head = i
         i += 1
         if j.written[head] == aligned_at(j.size,count,i,j.aligned) - aligned_at(j.size,count,head,j.aligned) { continue }
         // A non-zero prefix in the next section is a gap. Never request it again.
-        while i < count && i-head < max_run && j.written[i] == 0 { i += 1 }
+        while i < count && j.written[i] == 0 { i += 1 }
+        missing += i-head
         plan.pending.push(Span { head, end: i })
     }
+    if seeded || requests <= 1 || missing == 0 { return plan }
+    // Split contiguous holes in proportion to their length. Saved prefixes
+    // remain hard boundaries, even if this means extra requests.
+    let runs = plan.pending
+    let spans: Vec<Span> = []
+    for run in runs {
+        let length = run.end-run.head
+        let n = std.num.min(length,std.num.max(1u64,(length*requests+missing/2)/missing))
+        for k in 0..n {
+            spans.push(Span { head: run.head+boundary(length,n,k), end: run.head+boundary(length,n,k+1) })
+        }
+    }
+    plan.pending = move spans
     plan
 }
 
@@ -112,7 +134,9 @@ priv fn grow(mut ramp: Ramp, now: u64, done: u64, size: u64, active: u64, blocke
     if elapsed == 0 || gained < active * 32768 { return false }
     let rate = gained / elapsed
     let remaining = size - done
-    let enough = remaining > std.num.max(1048576u64, rate * (2*ramp.settle_ms + 200))
+    // Short single responses usually finish faster without competing requests.
+    let minimum = if active == 1 { 500u64 } else { 200u64 }
+    let enough = remaining > std.num.max(1048576u64, rate * (2*ramp.settle_ms + minimum))
     if enough && rate > ramp.previous + ramp.previous / 4 {
         ramp.previous = rate
         ramp.misses = 0

@@ -81,7 +81,8 @@ priv fn open_torrent(mut a: App, browse_file: bool) needs { Win, Shell, Disk, st
         else { inform(w,"Could not add torrent",peer_error(code)) }
         return
     }
-    if !enqueue_source(mut a,value,name,hash,io.total) {
+    let names = Reservations {}
+    if !enqueue_source(mut a,value,name,hash,io.total,mut names) {
         inform(w,"Could not add torrent","Choose another download folder and try again.")
         return
     }

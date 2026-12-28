@@ -52,7 +52,7 @@ priv fn desk_menu(a: App, id: u64) needs { Win } {
         Win.append(menu,0,150,menu_text(w,"E&xit"))
     } else if id == 170 { file_menu(menu,a) }
     else if id == 162 {
-        menu_line(w,menu,306,"&Stop all",a.active != 0)
+        menu_line(w,menu,306,"&Stop all",!a.view.live.is_empty())
         Win.append(menu,0,311,menu_text(w,"Start &queue"))
         Win.append(menu,0,346,menu_text(w,"&Retry failed downloads"))
         Win.append(menu,0,310,menu_text(w,"S&cheduler…"))
@@ -82,6 +82,7 @@ priv fn desk_menu(a: App, id: u64) needs { Win } {
     } else if id == 164 {
         Win.append(menu,0,119,menu_text(w,"Connect &Chrome…"))
         Win.append(menu,0,139,menu_text(w,"Connect &Firefox…"))
+        Win.append(menu,0,149,menu_text(w,"Check for &updates…"))
         Win.append(menu,0,109,menu_text(w,"&About Blood Download Manager"))
     } else if id == 303 {
         Win.append(menu,0,336,menu_text(w,"Open .&torrent file…"))

@@ -104,11 +104,3 @@ priv fn save_text(path: str, value: str) -> bool needs { std.sys.Fs } {
     let result = try std.sys.Fs.write_atomic(path, value)
     result.is_ok()
 }
-
-priv fn next_name(folder: str, name: str) -> str needs { Disk } {
-    for i in 0..10000 {
-        let candidate = numbered(name, i)
-        if !exists(local_path(folder, candidate)) { return candidate }
-    }
-    ""
-}

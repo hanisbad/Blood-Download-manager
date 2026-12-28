@@ -149,7 +149,7 @@ priv fn settings_content(a: App) needs { Win } {
     } else if page == 5 { queue_settings(a) }
     else {
         option(w, 220, "Chrome / Firefox", "Send downloads from a browser extension.", "Set up")
-        option(w, 221, "Download queue", "Pause transfers or resume paused files.", if a.active != 0 { "Pause all" } else { "Resume all" })
+        option(w, 221, "Download queue", "Pause transfers or resume paused files.", if !a.view.live.is_empty() { "Pause all" } else { "Resume all" })
         option(w, 222, "Clear finished", "Remove finished entries and keep the files.", "Clear")
         option(w, 223, "All commands", "Tasks, downloads, view and help.", "Open")
         option(w, 224, "About", "Version, license and keyboard shortcuts.", "Open")
@@ -208,7 +208,7 @@ priv fn shortcut_mark(neutral: bool) needs { Bridge, Disk, Shell, std.sys.Fs } {
     Shell.changed(0x2000,5,wide(path),0)
 }
 
-priv fn change_setting(mut a: App, id: u64, m: Meter) needs { Win, Bridge, Disk, Shell, std.sys.Fs } {
+priv fn change_setting(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Bridge, Disk, Shell, std.sys.Fs } {
     let w = a.view.w
     let page = a.view.page
     if page == 1 {
@@ -236,7 +236,7 @@ priv fn change_setting(mut a: App, id: u64, m: Meter) needs { Win, Bridge, Disk,
                 return }
             221 => a.lib.limit = choose_limit(w, a.lib.limit, false)
             222 => { a.lib.speed_kb = choose_limit(w, a.lib.speed_kb, true)
-                m.limit_bps.store(a.lib.speed_kb * 1000, .Release) }
+                share_limit(m,a.lib.speed_kb) }
             223 => a.lib.sound = !a.lib.sound
             224 => { a.lib.pinned = !a.lib.pinned
                 pin_window(w, a.lib.pinned) }

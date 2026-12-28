@@ -36,6 +36,10 @@ def run(exe, shots):
             d = dialog()
             assert u.GetParent(d) == window() and d != window()
             assert u.IsWindowVisible(ctrl(301)) and not u.IsWindowVisible(ctrl(103))
+            assert not u.IsWindowVisible(ctrl(199))
+            assert bounds(ctrl(192))[3] < bounds(ctrl(194))[1]
+            assert not u.GetWindowLongW(d, -16) & 0xc00000  # no caption or frame
+            assert not u.IsWindowVisible(ctrl(196)) and u.IsWindowVisible(ctrl(395))
             assert text(196) == server.url+"/tiny/Flowers.zip"
             assert text(197) == "Archives" and Path(text(190)).name == "Flowers.zip"
             # EM_POSFROMCHAR returns signed client coordinates. A one-pixel
@@ -54,8 +58,17 @@ def run(exe, shots):
             click(194)
             wait(lambda: "file name" in text(199))
             assert visible() and not server.requests
+            assert u.IsWindowVisible(ctrl(199)) and bounds(ctrl(192))[3] <= bounds(ctrl(199))[1]
+            if shots:
+                capture(shots/"file-info-error.png",d)
             target = root/"Holidays 日本.zip"
             set_text(190, str(target))
+            click(395)
+            wait(lambda: u.IsWindowVisible(ctrl(198)))
+            if shots:
+                capture(shots/"file-info-details.png",d)
+            assert not u.IsWindowVisible(ctrl(199))
+            assert bounds(ctrl(198))[3] < bounds(ctrl(194))[1]
             set_text(198, "Family photographs")
             select_option(197, 0)
             wait(lambda: text(197) == "Documents")
@@ -86,6 +99,8 @@ def run(exe, shots):
                 capture(shots/"file-info-classic.png",d)
             retained = str(root/"Album 2026.pdf")
             set_text(190,retained)
+            click(395)
+            wait(lambda: u.IsWindowVisible(ctrl(198)))
             set_text(198,"Keep this")
             receive("Bundle.zip")
             assert text(190) == retained and text(198) == "Keep this"
@@ -110,6 +125,8 @@ def run(exe, shots):
             if shots:
                 time.sleep(.1)
                 capture(shots/"file-info-modern.png",d)
+            click(395)
+            wait(lambda: u.IsWindowVisible(ctrl(198)))
             assert u.PostMessageW(ctrl(198),0x100,27,0)
             wait(lambda: not visible())
             assert len(jobs()) == 2

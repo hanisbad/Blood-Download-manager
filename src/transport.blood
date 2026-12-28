@@ -80,6 +80,14 @@ priv fn configure_session(session: u64, async_mode: bool) needs { Http } {
     }
 }
 
+// The primary worker can initialize WinHTTP while the user picks a file.
+// Opening a session requires no host, URL, connection or request.
+priv fn prepare_session(mut t: Transport) needs { Http } {
+    if t.session != 0 { return }
+    t.session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0x10000000)
+    if t.session != 0 { configure_session(t.session,true) }
+}
+
 // Reuse the asynchronous WinHTTP session, not a request handle. Every new
 // request disables cookies and automatic sign-in, including after redirects.
 priv fn open_transport(mut t: Transport, ep: Endpoint) -> u64 needs { Http } {
@@ -87,11 +95,8 @@ priv fn open_transport(mut t: Transport, ep: Endpoint) -> u64 needs { Http } {
     if t.conn != 0 && key == t.connected { return t.conn }
     if t.conn != 0 { Http.close(t.conn)
         t.conn = 0 }
-    if t.session == 0 {
-        t.session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0x10000000)
-        if t.session == 0 { return 0 }
-        configure_session(t.session, true)
-    }
+    prepare_session(mut t)
+    if t.session == 0 { return 0 }
     t.conn = Http.connect(t.session, wide(ep.host), ep.port, 0)
     t.connected = key
     t.conn

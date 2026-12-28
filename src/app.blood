@@ -5,6 +5,28 @@ namespace blooddm
 priv fn row_pointer(mut a: App, msg: Message) -> bool needs { Win } {
     let list = Win.ctrl(a.view.w, 121)
     if msg.window != list { return false }
+    // Let the listbox handle selection and double-clicks. Take over only
+    // after a completed row crosses the Windows drag threshold.
+    if msg.code == 0x200 && a.view.drag_file_id != 0 {
+        if msg.a & 1 == 0 || Win.captured() != list { a.view.drag_file_id = 0 }
+        else {
+            let dx = msg.x-a.view.drag_x
+            let dy = msg.y-a.view.drag_y
+            if dx >= Win.metric(68) || dx <= -Win.metric(68) || dy >= Win.metric(69) || dy <= -Win.metric(69) {
+                let id = a.view.drag_file_id
+                a.view.drag_file_id = 0
+                Win.release_mouse()
+                for job in a.lib.jobs {
+                    if job.id == id && job.state == "Finished" {
+                        Win.drag_file(list,wide(local_path(job.folder,job.name)))
+                        break
+                    }
+                }
+                return true
+            }
+        }
+    }
+    if msg.code == 0x201 || msg.code == 0x202 || msg.code == 0x215 { a.view.drag_file_id = 0 }
     if msg.code == 0x215 { a.view.pressed = 0
         return false }
     if msg.code != 0x201 && msg.code != 0x202 && msg.code != 0x203 && msg.code != 0x204 { return false }
@@ -38,7 +60,17 @@ priv fn row_pointer(mut a: App, msg: Message) -> bool needs { Win } {
         if command != 0 { Win.post(a.view.w, 0x8001, command.to_u64(), 0) }
         return true
     }
-    if !target { return false }
+    if !target {
+        if msg.code == 0x201 {
+            let job = a.lib.jobs[a.view.visible[hit_row]]
+            if job.state == "Finished" {
+                a.view.drag_file_id = job.id
+                a.view.drag_x = msg.x
+                a.view.drag_y = msg.y
+            }
+        }
+        return false
+    }
     if msg.code == 0x201 {
         Win.focus(list)
         let _ = Win.send(list, 0x186, hit_row, 0)
@@ -153,7 +185,8 @@ priv fn resize_view(v: View) needs { Win } {
     let _ = Win.redraw(w,client(w),0,0x185)
 }
 
-priv fn loop_ui(mut a: App, work: std.sync.Channel<Work>, results: std.sync.Channel<Report>, m: Meter)
+priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, results: std.sync.Channel<Report>, mut m: Vec<std.sync.Shared<Work>>,
+    checks: std.sync.Channel<bool>, replies: std.sync.Channel<str>) -> bool
     needs { Native, Win, Gdi, Disk, Shell, Registry, Bridge, std.sys.Env, std.sys.Fs } {
     let w = a.view.w
     let msg = Message {}
@@ -161,6 +194,14 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<Work>, results: std.sync.Chan
         if msg.window == w && msg.code == 0x113 && msg.a == 2 {
             water_frame(mut a.view)
             continue
+        } else if msg.window == w && msg.code == 0x113 && msg.a == 9 && !a.closing {
+            check_release(mut a,checks,false)
+            continue
+        } else if msg.window == w && msg.code == 0x8006 && !a.closing {
+            let .Ok(version) = replies.try_recv() else { continue }
+            a.updates.checking = false
+            a.updates.latest = move version
+            a.updates.ready = true
         } else if msg.window == w && msg.code == 0x113 && (msg.a == 7 || msg.a == 8) && !a.closing {
             queue_command(mut a, msg.a, m)
         } else if msg.window == w && msg.code == 0x8004 && !a.closing {
@@ -174,17 +215,34 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<Work>, results: std.sync.Chan
             a.closing = true
             pause_all(mut a, m)
             persist(mut a)
-            if a.active == 0 { break }
+            if m.is_empty_linear() { break }
             Win.enable(w, 0)
-        } else if msg.window == w && ((msg.code == 0x113 && msg.a == 1) ||
-            (msg.code == 0x8005 && msg.a == a.active)) {
-            tick(mut a, m, results)
-            if a.active != 0 { continue }
-            if a.closing { break }
+        } else if msg.window == w && ((msg.code == 0x113 && (msg.a == 1 || msg.a == 10)) ||
+            (msg.code == 0x8005 && a.view.live.contains(msg.a))) {
+            // A burst of small files can finish a few milliseconds apart.
+            // Collect them in one queue save and redraw. The last completion,
+            // shutdown and the regular progress tick always drain immediately.
+            if msg.code == 0x8005 && !a.closing && m.len_linear() >= 4 && results.len() < m.len_linear() {
+                if !a.collecting { a.collecting = Win.timer(w,10,16,0) != 0 }
+                if a.collecting { continue }
+            }
+            if msg.code == 0x113 && msg.a == 10 && !a.collecting { continue }
+            if a.collecting {
+                Win.stop_timer(w,10)
+                a.collecting = false
+            }
+            if !tick(mut a, mut m, results) {
+                if !a.closing && work.len() != 0 { return true }
+                continue
+            }
+            if a.closing && m.is_empty_linear() { break }
         } else if msg.window == w && msg.code == 0x8001 && !a.closing {
             // A second event from a double-click must never accept the next ticket.
             if msg.b != 0 && msg.b != a.view.prompt { continue }
-            act(mut a, msg.a, m)
+            if msg.a == 149 && a.view.prompt == 0 && notice_kind(w) == 0 {
+                full_view(mut a.view)
+                check_release(mut a,checks,true)
+            } else { act(mut a, msg.a, m) }
         } else if msg.window == w && msg.code == 0x8002 {
             if msg.a == 1 && Win.prop(w,wide("FrameDrag")) == 0 {
                 Win.set_number(w,-20,Win.number(w,-20) & ~0x02000000)
@@ -205,12 +263,16 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<Work>, results: std.sync.Chan
             if msg.window == w && Win.remove_prop(w,wide("FrameChanged")) != 0 { resize_view(a.view) }
             continue
         }
-        schedule(mut a, m, work)
+        let previous = m.len_linear()
+        schedule(mut a, mut m, work)
+        if m.len_linear() > previous { return true }
         refresh(mut a, m)
+        show_update(mut a)
     }
+    false
 }
 
-priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, Disk, Native, Http, Events, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, Disk, Native, Http, Events, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.sys.Threads } {
     if Win.per_monitor(-4) == 0 { let _ = Win.aware() }
     let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
     let class_name = if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
@@ -258,7 +320,7 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     set_language(w,initial_language(root))
     let view = create_view(w, compact, lib)
     let a = App { lib, root, file: path, view }
-    let m = new_meter()
+    let m = Vec.new_linear<std.sync.Shared<Work>>()
     layout(a.view)
     refresh(mut a, m)
     let _ = Win.dwm(w, 33, Count { value: if desk(a.view) { 1 } else { 2 } }, 4)
@@ -270,17 +332,61 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     else if desk(a.view) { Win.focus(w) }
     else { Win.focus(Win.ctrl(w, if !a.lib.chosen { 203 } else { 103 })) }
     Win.update(w)
-    let work = std.sync.Channel.new<Work>(1)
-    let results = std.sync.Channel.new<Report>(1)
-    scope {
-        let service = fork { worker(w, work, results, m) }
-        loop_ui(mut a, work, results, m)
-        m.stop.store(true, .Release)
-        std.sync.Channel.close(work)
-        std.tasks.Task.join_ok(move service)
+    let work = std.sync.Channel.unbounded<std.sync.Shared<Work>>()
+    let results = std.sync.Channel.unbounded<Report>()
+    let checks = std.sync.Channel.unbounded<bool>()
+    let replies = std.sync.Channel.unbounded<str>()
+    let updater = new_meter()
+    // Isolated test profiles stay offline unless a manual check is requested.
+    if profile.is_empty() {
+        let _ = Win.timer(w,9,3600000,0)
+        Win.post(w,0x113,9,0)
     }
-    std.sync.Channel.release(move work)
+    scope {
+        let checker = fork { update_worker(w,checks,replies,updater) }
+        let primary = fork {
+            serve(Worker { w, work: work.with_receiver { rx => rx.share() }, results: results.sink(), persistent: true })
+        }
+        let services = Vec.new_linear<std.sys.Thread<()>>()
+        while loop_ui(mut a, work, results, mut m, checks, replies) {
+            let k = services.len_linear()
+            while k > 0 {
+                k -= 1
+                if services.view_linear()[k].is_finished() {
+                    if services.try_remove(k) is .Some(t) { std.sys.Thread.join(move t) }
+                }
+            }
+            while services.len_linear() + 1 < m.len_linear() && work.len() > 0 {
+                let input = Worker { w, work: work.with_receiver { rx => rx.share() }, results: results.sink() }
+                let result = std.sys.Thread.spawn(move input,std.sys.Thread.Options {},serve)
+                match move result {
+                    .Ok(t) => services.push_linear(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        release_worker(move arg)
+                        break
+                    }
+                }
+            }
+            // Start network I/O before queue serialization and list layout.
+            persist(mut a)
+            refresh(mut a,m)
+        }
+        for entry in m.view_linear() {
+            entry.with { task => task.meter.stop.store(true,.Release) }
+        }
+        updater.stop.store(true,.Release)
+        std.sync.Channel.close(checks)
+        std.sync.Channel.close(work)
+        std.tasks.Task.join_ok(move checker)
+        std.tasks.Task.join_ok(move primary)
+        Vec.drain_with(move services) { move service => std.sys.Thread.join(move service) }
+    }
+    Vec.drain_with(move m) { move entry => std.sync.Shared.release(move entry) }
+    std.sync.Channel.close_drain(move work) { move entry => std.sync.Shared.release(move entry) }
     std.sync.Channel.release(move results)
+    std.sync.Channel.release(move checks)
+    std.sync.Channel.release(move replies)
     Win.free_menu(a.view.menu)
     for site in a.view.sites { Win.free_icon(site.icon) }
     let dialog = save_dialog(w)

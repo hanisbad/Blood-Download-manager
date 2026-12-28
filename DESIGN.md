@@ -23,7 +23,7 @@ A favicon goes beside the Web label when there is room and the Blood theme allow
 
 ## Download File Info and resizing
 
-Use one owned [Download File Info window](docs/browser-folder.png) for pasted links, batches and browser requests. It stays above the manager and processes one pending file at a time. Keep the URL read-only, allow edits to the complete path, and show the detected category, file icon and known size. The remembered folder applies to this process only. **Download Later** keeps the current job paused. **Start Download** is the default action. Escape and the close button discard only this request.
+Use one owned [Download File Info window](docs/browser-folder.png) for pasted links, batches and browser requests. It stays above the manager and processes one pending file at a time. Keep the borderless window compact, with a charcoal background in dark mode. Show the file name, icon, known size and editable path. Put the read-only URL, category and description under **Details**. The remembered folder applies to this process only. **Download Later** keeps the current job paused. **Start Download** is the default action. Escape and the close button discard only this request.
 
 The full and compact windows remember separate bounds for the session. A browser request restores a minimized window without changing the user's layout. Keep all four edges and corners available for resizing over the toolbar, title buttons and status bar. The queue continues to update during a drag. Escape returns to the original bounds.
 

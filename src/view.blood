@@ -13,7 +13,7 @@ priv struct View {
     finished_open: bool = false
     queues_open: bool = false
     preview: bool = false
-    transfer_note: str = ""
+    live: Map<u64,Live> = Map.new<u64,Live>()
     dragging: u64 = 0
     drag_start: i32 = 0
     drag_value: i32 = 0
@@ -30,6 +30,7 @@ priv struct View {
     samples: Vec<u64> = []
     query: str = ""
     visible: Vec<u64> = []
+    active_rows: Map<u64,u64> = Map.new<u64,u64>()
     labels: Vec<str> = []
     select_new: bool = false
     menu: u64
@@ -39,6 +40,9 @@ priv struct View {
     full_maximized: bool = false
     first_job: u64 = 0
     page: u64 = 0
+    drag_file_id: u64 = 0
+    drag_x: i32 = 0
+    drag_y: i32 = 0
     pressed_remove: bool = false
     pressed: u64 = 0
     animating: bool = false
@@ -132,6 +136,7 @@ priv fn build_menu(w: u64) -> u64 needs { Win } {
     language_menu(w,view)
     Win.append(help, 0, 119, menu_text(w,"Connect &Chrome…"))
     Win.append(help, 0, 139, menu_text(w,"Connect &Firefox…"))
+    Win.append(help,0,149,menu_text(w,"Check for &updates…"))
     Win.append(help, 0, 109, menu_text(w,"&About Blood Download Manager"))
     Win.append(menu, 0, 119, menu_text(w,"Connect &Chrome…"))
     Win.append(menu, 0, 113, menu_text(w,"Pause or resume all"))
@@ -334,52 +339,69 @@ priv fn insert_line(list: u64, i: u64, text: str, icon: u64) needs { Win } {
 
 // Progress never changes the filter or order. Avoid reformatting the whole
 // history on each timer tick and keep the reader's selection and scroll offset.
-priv fn update_progress(mut v: View, index: u64, job: Job, speed: u64, m: Meter, motion: bool) needs { Win } {
+priv fn transfer_line(v: View, job: Job) -> str {
+    if v.live.get_view(job.id) is .Some(live) {
+        return if desk(v) { desk_line(job,live.speed,live.phase) } else { line(job,live.speed) }
+    }
+    if desk(v) { desk_line(job,0,"") } else { line(job,0) }
+}
+
+priv fn total_speed(v: View) -> u64 {
+    let sum: u64 = 0
+    for live in v.live.values_view() { sum += live.speed }
+    sum
+}
+
+priv fn update_summary(mut v: View) needs { Win } {
     if v.page != 0 || Win.minimized(v.w) != 0 { return }
     if desk(v) {
-        v.transfer_note = transfer_phase(v.w,m)
-        if v.prompt == 0 { desk_status(v.w,speed,v.transfer_note) }
-        if Win.prop(v.w,wide("Neutral")) != 0 && Win.prop(v.w,wide("Courier")) != 0 {
-            set_value(Win.ctrl(v.w,375),100000+progress(job.done,job.total))
-        }
-        if v.preview && selected(v) == index { preview_job(v.w,job,v.transfer_note) }
-    } else {
+        if v.prompt == 0 { desk_status(v) }
+        return
+    }
+    let speed = total_speed(v)
     if v.samples.len() >= 28 { let _ = v.samples.remove(0) ?? 0 }
     v.samples.push(speed)
-    live_details(v, job, m)
     if !v.compact {
         let series = "${amount(speed)}/s"
         for n in v.samples { series.push(",$n") }
         label(v.w, 129, series)
     }
-    courier_state(mut v, 1, progress(job.done, job.total), motion)
-    }
-    for i in 0..v.visible.len() {
-        if v.visible[i] != index { continue }
-        let text = if desk(v) { desk_line(job,speed,v.transfer_note) } else { line(job, speed) }
-        if text == v.labels[i] { break }
-        let list = Win.ctrl(v.w, 121)
-        let row = Win.send(list, 0x188, 0, 0)
-        let first = Win.send(list, 0x18e, 0, 0)
-        let _ = Win.send(list, 11, 0, 0)
-        let _ = Win.send(list, 0x182, i, 0)
-        insert_line(list, i, text, site_icon(mut v, job.favicon))
-        let _ = Win.send(list, 0x186, row, 0)
-        let _ = Win.send(list, 0x197, first, 0)
-        let _ = Win.send(list, 11, 1, 0)
-        // A meter tick changes just this row, even in a long history.
-        if i >= first {
-            let rect = client(list)
-            let height = Win.send(list, 0x1a1, 0, 0).to_i32()
-            let y = (i-first).to_i32() * height
-            if y < rect.bottom { let _ = Win.redraw(list, box(0, y, rect.right, height), 0, 1) }
-        }
-        v.labels[i] = move text
-        break
-    }
 }
 
-priv fn update_list(mut v: View, lib: Library, speed: u64) needs { Win } {
+priv fn update_progress(mut v: View, index: u64, job: Job, focus: bool) needs { Win } {
+    if v.page != 0 || Win.minimized(v.w) != 0 { return }
+    if desk(v) && focus {
+        if Win.prop(v.w,wide("Neutral")) != 0 && Win.prop(v.w,wide("Courier")) != 0 {
+            set_value(Win.ctrl(v.w,375),100000+progress(job.done,job.total))
+        }
+        if v.preview && selected(v) == index {
+            if v.live.get_view(job.id) is .Some(live) { preview_job(v.w,job,live.phase) }
+        }
+    }
+    let .Some(i) = v.active_rows.get_cloned(job.id) else { return }
+    let text = transfer_line(v,job)
+    if v.files { text.push("\t${job.folder}") }
+    if text == v.labels[i] { return }
+    let list = Win.ctrl(v.w, 121)
+    let row = Win.send(list, 0x188, 0, 0)
+    let first = Win.send(list, 0x18e, 0, 0)
+    let _ = Win.send(list, 11, 0, 0)
+    let _ = Win.send(list, 0x182, i, 0)
+    insert_line(list, i, text, site_icon(mut v, job.favicon))
+    let _ = Win.send(list, 0x186, row, 0)
+    let _ = Win.send(list, 0x197, first, 0)
+    let _ = Win.send(list, 11, 1, 0)
+    // A meter tick changes just this row, even in a long history.
+    if i >= first {
+        let rect = client(list)
+        let height = Win.send(list, 0x1a1, 0, 0).to_i32()
+        let y = (i-first).to_i32() * height
+        if y < rect.bottom { let _ = Win.redraw(list, box(0, y, rect.right, height), 0, 1) }
+    }
+    v.labels[i] = move text
+}
+
+priv fn update_list(mut v: View, lib: Library) needs { Win } {
     let list = Win.ctrl(v.w, 121)
     let before = selected(v)
     let first = Win.send(list, 0x18e, 0, 0)
@@ -415,10 +437,14 @@ priv fn update_list(mut v: View, lib: Library, speed: u64) needs { Win } {
             }
         }
     }
+    // Index active rows once after a sort, filter or queue change. Each
+    // progress update can then go straight to its row in a long history.
+    v.active_rows.clear()
     for k in 0..next.len() {
         let i = next[k]
+        if v.live.contains(lib.jobs[i].id) { v.active_rows.insert(lib.jobs[i].id,k) }
         if before == i { row = k }
-        let text = if desk(v) { desk_line(lib.jobs[i],speed,v.transfer_note) } else { line(lib.jobs[i], speed) }
+        let text = transfer_line(v,lib.jobs[i])
         if v.files { text.push("\t${lib.jobs[i].folder}") }
         rows.push(move text)
     }
@@ -450,7 +476,7 @@ priv fn update_list(mut v: View, lib: Library, speed: u64) needs { Win } {
 }
 
 
-priv fn listing(mut v: View, lib: Library, rate: u64, active: bool, session_folder: str) needs { Win, Gdi } {
+priv fn listing(mut v: View, lib: Library, session_folder: str) needs { Win, Gdi } {
     let w = v.w
     if v.select_new { file_mode(mut v, false)
         v.size_filter = 0
@@ -458,7 +484,8 @@ priv fn listing(mut v: View, lib: Library, rate: u64, active: bool, session_fold
     if v.select_new && !v.query.is_empty() { v.query = ""
         Win.set_text(Win.ctrl(w, 130), wide("")) }
     prompt_folder(mut v, lib)
-    update_list(mut v, lib, rate)
+    update_list(mut v, lib)
+    let active = !v.live.is_empty()
     if desk(v) {
         desk_data(v,lib)
         return
@@ -574,7 +601,7 @@ priv fn live_details(v: View, job: Job, m: Meter) needs { Win } {
     let parts = if lanes == 0 { "Connecting…" } else if lanes == 1 { "1 active part" } else { "$lanes active parts" }
     let summary = if job.total > 0 { "$downloaded of ${amount(job.total)}" } else { downloaded }
     let width = client(Win.ctrl(v.w, 121)).right
-    let speed = if v.samples.is_empty() { 0u64 } else { v.samples[v.samples.len()-1] }
+    let speed = if v.live.get_view(job.id) is .Some(live) { live.speed } else { 0u64 }
     if (v.compact || width < scale(602)) && speed > 0 {
         label(v.w, 124, "${amount(speed)}/s    ·    $summary")
     } else { label(v.w, 124, "$summary     ·     $parts") }

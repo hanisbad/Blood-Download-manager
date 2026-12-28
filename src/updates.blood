@@ -1,0 +1,92 @@
+namespace blooddm
+
+// Checked against package.blood by tests/release.py.
+priv fn app_version() -> str { "0.6.2" }
+
+@derive(std.Json)
+priv struct ReleaseInfo { tag_name: str, draft: bool, prerelease: bool }
+
+priv fn version_parts(version: str) -> Vec<u64> {
+    let parts = version.split(".")
+    if parts.len() != 3 { return [] }
+    let values: Vec<u64> = []
+    for part in parts {
+        let n = std.num.parse_u64(part) ?? std.u64.MAX
+        if n > 65535 || "$n" != part { return [] }
+        values.push(n)
+    }
+    values
+}
+
+priv fn stable_version(body: str) -> str {
+    let .Ok(release) = try std.json.decode<ReleaseInfo>(body) else { return "" }
+    if release.draft || release.prerelease { return "" }
+    let tag = release.tag_name
+    let name = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    if version_parts(name).is_empty() { "" } else { name }
+}
+
+priv fn newer(latest: str, current: str) -> bool {
+    let a = version_parts(latest)
+    let b = version_parts(current)
+    if a.is_empty() || b.is_empty() { return false }
+    for i in 0..3 {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}
+
+priv fn update_due(now: u64, last: u64) -> bool {
+    last == 0 || now < last || now-last >= 86400
+}
+
+priv struct UpdateState {
+    checking: bool = false
+    manual: bool = false
+    ready: bool = false
+    latest: str = ""
+}
+
+priv fn check_release(mut a: App, requests: std.sync.Channel<bool>, manual: bool) needs { Native, std.sys.Fs } {
+    if manual { a.updates.manual = true }
+    if a.updates.checking || a.updates.ready { return }
+    let stamp = local_path(a.root,"last-update-check.txt")
+    let ticks = Word {}
+    Native.wall(mut ticks)
+    let now = ticks.value/10000000
+    if !manual && !update_due(now,std.num.parse_u64(read_text(stamp)) ?? 0) { return }
+    a.updates.checking = true
+    let _ = save_text(stamp,"$now")
+    let _ = requests.send(true)
+}
+
+priv fn update_worker(w: u64, requests: std.sync.Channel<bool>, replies: std.sync.Channel<str>, stop: Meter)
+    needs { Native, Http } {
+    let api = Endpoint { secure: true, host: "api.github.com", port: 443,
+        path: "/repos/hanisbad/Blood-Download-manager/releases/latest" }
+    while !stop.stop.load(.Acquire) {
+        let .Ok(_) = try requests.recv() else { break }
+        let latest = stable_version(public_json(api,stop,524288))
+        let _ = replies.send(move latest)
+        Native.post(w,0x8006,0,0)
+    }
+}
+
+priv fn show_update(mut a: App) needs { Win } {
+    let w = a.view.w
+    if !a.updates.ready || a.closing || a.view.prompt != 0 || a.view.page != 0 ||
+        a.view.compact || notice_kind(w) != 0 { return }
+    let latest = a.updates.latest
+    let current = app_version()
+    if newer(latest,current) {
+        notice(w,7,0,"Update available",
+            "Blood Download Manager $latest is available. You’re using $current.\n\nOpen the release on GitHub to download the update?","Open GitHub")
+    } else if a.updates.manual {
+        if latest.is_empty() {
+            inform(w,"Could not check for updates","GitHub did not return a stable release. Check your connection and try again later.")
+        } else {
+            inform(w,"You’re up to date","Blood Download Manager $current\nLatest release on GitHub    $latest")
+        }
+    }
+    a.updates = UpdateState {}
+}
