@@ -38,11 +38,12 @@ try {
     }
 
     $assets = @('README.md', 'LICENSE')
-    # Keep current release screenshots and reports. Old captures may contain local test paths.
+    # Keep current release screenshots, charts and reports. Old captures may contain local test paths.
     $screens = @(
         'classic-blood-idm.png','classic-blood-narrow.png','classic-neutral-idm.png','classic-neutral-narrow.png',
         'layout-classic-neutral.png','layout-modern-neutral.png','layout-classic-blood.png','layout-modern-blood.png',
         'cat-progress.png','drop-progress.png',
+        'benchmark-1gib.svg','benchmark-256mib.svg','benchmark-24mib.svg',
         'setup-language.png','setup-layout.png','setup-blood.png','setup-browsers.png','setup-finish.png',
         'chrome-install.png','firefox-install.png',
         'firefox-popup.png','browser-folder.png','extension.png','disabled.png'

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="321" viewBox="0 0 880 321" role="img" aria-labelledby="title desc">
+  <title id="title">24 MiB download time</title>
+  <desc id="desc">Defaults (4 MiB/s each), BloodDM 1,596 ms, IDM 1,702 ms. 4 responses (4 MiB/s each), BloodDM 1,573 ms, IDM 1,859 ms. Uncapped (No rate limit), BloodDM 87 ms, IDM 379 ms.</desc>
+  <rect width="880" height="321" rx="14" fill="#101720"/>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#f0f5fb">
+    <text x="24" y="35" font-size="22" font-weight="700">24 MiB download time</text>
+    <text x="855" y="34" fill="#b7c4d5" font-size="15" text-anchor="end">Milliseconds · Shorter is faster</text>
+    <path d="M258 56V279" stroke="#5f7186"/>
+    <text x="258" y="303" fill="#b7c4d5" font-size="15" text-anchor="middle">0</text>
+    <path d="M387.5 56V279" stroke="#313e4f"/>
+    <text x="387.5" y="303" fill="#b7c4d5" font-size="15" text-anchor="middle">500</text>
+    <path d="M517 56V279" stroke="#313e4f"/>
+    <text x="517" y="303" fill="#b7c4d5" font-size="15" text-anchor="middle">1,000</text>
+    <path d="M646.5 56V279" stroke="#313e4f"/>
+    <text x="646.5" y="303" fill="#b7c4d5" font-size="15" text-anchor="middle">1,500</text>
+    <path d="M776 56V279" stroke="#313e4f"/>
+    <text x="776" y="303" fill="#b7c4d5" font-size="15" text-anchor="middle">2,000</text>
+    <text x="24" y="88" font-weight="600">Defaults</text>
+    <text x="24" y="108" fill="#b7c4d5" font-size="15">4 MiB/s each</text>
+    <text x="243" y="82" text-anchor="end" fill="#ff6775" font-weight="600">BloodDM</text>
+    <rect x="258" y="68" width="413.36" height="17" rx="3" fill="#ff6775"/>
+    <text x="681.36" y="82" font-weight="600">1,596 ms</text>
+    <text x="243" y="111" text-anchor="end" fill="#83baff" font-weight="600">IDM</text>
+    <rect x="258" y="97" width="440.82" height="17" rx="3" fill="#83baff"/>
+    <text x="708.82" y="111" font-weight="600">1,702 ms</text>
+    <path d="M24 129H855" stroke="#283447"/>
+    <text x="24" y="164" font-weight="600">4 responses</text>
+    <text x="24" y="184" fill="#b7c4d5" font-size="15">4 MiB/s each</text>
+    <text x="243" y="158" text-anchor="end" fill="#ff6775" font-weight="600">BloodDM</text>
+    <rect x="258" y="144" width="407.41" height="17" rx="3" fill="#ff6775"/>
+    <text x="675.41" y="158" font-weight="600">1,573 ms</text>
+    <text x="243" y="187" text-anchor="end" fill="#83baff" font-weight="600">IDM</text>
+    <rect x="258" y="173" width="481.48" height="17" rx="3" fill="#83baff"/>
+    <text x="749.48" y="187" font-weight="600">1,859 ms</text>
+    <path d="M24 205H855" stroke="#283447"/>
+    <text x="24" y="240" font-weight="600">Uncapped</text>
+    <text x="24" y="260" fill="#b7c4d5" font-size="15">No rate limit</text>
+    <text x="243" y="234" text-anchor="end" fill="#ff6775" font-weight="600">BloodDM</text>
+    <rect x="258" y="220" width="22.53" height="17" rx="3" fill="#ff6775"/>
+    <text x="290.53" y="234" font-weight="600">87 ms</text>
+    <text x="243" y="263" text-anchor="end" fill="#83baff" font-weight="600">IDM</text>
+    <rect x="258" y="249" width="98.16" height="17" rx="3" fill="#83baff"/>
+    <text x="366.16" y="263" font-weight="600">379 ms</text>
+  </g>
+</svg>

@@ -6,45 +6,123 @@ A free, open-source Windows x64 download manager. Choose Classic for an IDM-styl
 
 The screenshot shows six example history entries and one live local transfer. Its rate is specific to the test server.
 
+**[Get started](#get-started)** · [1 GiB](#1-gib-downloads) · [256 MiB](#256-mib-downloads-with-all-three-managers) · [24 MiB](#24-mib-downloads-against-idm)
+
 ## BloodDM vs. IDM and MDM
 
-In our 256 MiB local test, BloodDM 0.6.0 delivered **7.7% higher median throughput than Internet Download Manager (IDM)** and **8.3% higher than Mister Download Manager (MDM)**. At the median, BloodDM saved 0.32 seconds per file against IDM and 0.35 seconds against MDM.
+### 1 GiB downloads
 
-| Windows download manager | Run 1 | Run 2 | Run 3 | Median time | Median rate |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **BloodDM 0.6.0** | 4.257 s | 4.213 s | 4.208 s | **4.213 s** | **60.77 MiB/s** |
-| IDM 6.43 build 21 | 9.919 s | 4.535 s | 4.533 s | 4.535 s | 56.44 MiB/s |
-| MDM 0.6.1 | 4.561 s | 4.558 s | 4.562 s | 4.561 s | 56.13 MiB/s |
+BloodDM finished **812 ms sooner** than Mister Download Manager (MDM) at default settings. In a separate 1 GiB test against Internet Download Manager (IDM), BloodDM finished **2,558 ms sooner** in a single run.
 
-We rotated the order each round and ran one manager at a time against the same local HTTP server, capped at 64 MiB/s across all connections. All [nine downloads](docs/benchmark-0.6.0.json) passed SHA-256 verification. The timer included launch and shutdown, which differed by app. Internet speeds will depend on the host, network and disk.
+![Four 1 GiB tests. BloodDM saved 812, 1,203 and 1,098 ms against MDM and 2,558 ms against IDM.](docs/benchmark-1gib.svg)
+
+| Local test | Runs each | BloodDM | Other manager | BloodDM saved |
+| --- | ---: | ---: | ---: | ---: |
+| Default settings | 3 | **893 ms** | MDM 1,705 ms | **812 ms** |
+| Eight connections max per app | 4 | **805 ms** | MDM 2,008 ms | **1,203 ms** |
+| Both desktop apps already open | 3 | **887 ms** | MDM 1,985 ms | **1,098 ms** |
+| Uncapped | 1 | **3,256 ms** | IDM 5,814 ms | **2,558 ms** |
+
+Compare times **within each row**. The [MDM 0.6.1 tests](docs/mdm-benchmark.md#local-1-gib-comparison) and the [IDM 6.43 build 21 test](docs/performance.md#verified-large-fixtures) used different BloodDM builds, servers and timers. Repeated tests show medians. All files passed SHA-256 verification. These Windows tests used a local HTTP server. Internet speeds depend on the host, connection and disk.
 
 <details>
-<summary>How we timed the three managers</summary>
+<summary>1 GiB runs, transfer rates and timing breakdown</summary>
 
-We automated BloodDM's desktop window and started IDM and MDM from the command line. Each run wrote to a fresh folder. BloodDM and MDM each had an eight-connection limit. IDM used its defaults. The server supported byte ranges but supplied no ETag or Last-Modified header. It recorded one GET per run for BloodDM, 9–11 for IDM and 15–17 for MDM.
+The MDM lab served the same 1,073,741,824 bytes to each app and alternated their order. Times include startup and saving the finished file. The [default](docs/mdm-defaults.json) and [open desktop](docs/mdm-desktop.json) logs include one warm-up per app, excluded below.
 
-Timing included closing BloodDM, waiting for MDM's command to finish, or asking IDM to quit and waiting up to five seconds for its process. That wait may have contributed to IDM's 9.919 s first run. We kept all nine results and verified each file after timing it.
+| Test | App | Run 1 (ms) | Run 2 (ms) | Run 3 (ms) | Median MiB/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Defaults | BloodDM | 809.540 | 907.630 | 893.105 | 1,146.56 |
+| Defaults | MDM | 1,682.518 | 1,859.796 | 1,704.714 | 600.69 |
+| Apps open | BloodDM | 886.786 | 932.760 | 806.877 | 1,154.73 |
+| Apps open | MDM | 2,206.979 | 1,985.044 | 1,931.150 | 515.86 |
 
-We divided 256 MiB by each elapsed time to get the end-to-end rate. The percentage gains compare BloodDM's median rate with each competitor's median rate, using unrounded measurements.
+| Test | App | Startup (ms) | Transfer (ms) | Finish (ms) | Requests |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Defaults | BloodDM | 31.06 | 842 | 20.66 | 10 |
+| Defaults | MDM | 58.73 | 1,223 | 412.52 | 13 |
+| Apps open | BloodDM | 25.89 | 838 | 22.90 | 11 |
+| Apps open | MDM | 38.79 | 1,515 | 480.26 | 12 |
+
+Each phase has its own median, so the columns may not sum to the median total. With eight connections max, BloodDM reached **1,272.38 MiB/s** and MDM reached **509.94 MiB/s**. Only the four-pair summary is available for that setting.
+
+The uncapped test included an independent file check. BloodDM 0.4.0 reached **314.46 MiB/s** with four peak requests and IDM reached **176.12 MiB/s** with eight. Peak working sets were 19.06 MiB and 18.49 MiB, respectively.
 
 </details>
 
 <details>
-<summary>Seven earlier comparisons with IDM and MDM, from 24 MiB to 1 GiB</summary>
+<summary>Additional 1 GiB, 5 GiB and 10 GiB runs with BloodDM alone</summary>
 
-These tests used earlier BloodDM builds and different local servers. Compare times within each row. Times are medians for repeated runs. The 1 GiB IDM test was a single pair.
+These runs had no matching IDM or MDM measurement.
 
-| Compared with | Local test | Runs each | BloodDM | IDM or MDM | BloodDM saved |
-| --- | --- | ---: | ---: | ---: | ---: |
-| IDM | 24 MiB, 4 MiB/s per response, default settings | 3 | **1.596 s** | 1.702 s | 106 ms |
-| IDM | 24 MiB, 4 MiB/s per response, four responses at once | 3 | **1.573 s** | 1.859 s | 286 ms |
-| IDM | 24 MiB, uncapped | 3 | **0.087 s** | 0.379 s | 292 ms |
-| IDM | 1 GiB, uncapped | 1 | **3.256 s** | 5.814 s | 2.558 s |
-| MDM | 1 GiB, default settings | 3 | **0.893 s** | 1.705 s | 812 ms |
-| MDM | 1 GiB, both capped at eight connections | 4 | **0.805 s** | 2.008 s | 1.203 s |
-| MDM | 1 GiB, both desktop apps already open | 3 | **0.887 s** | 1.985 s | 1.098 s |
+| BloodDM test | File | Elapsed time | Rate |
+| --- | ---: | ---: | ---: |
+| [0.4.0 packaged build](docs/performance.md#verified-large-fixtures) | 1 GiB | 4,280 ms | 239.23 MiB/s |
+| [0.6.0 baseline](docs/verified-0.6.0.json), median of 3 | 1 GiB | 3,612.4 ms | 283.46 MiB/s |
+| [0.6.0 packaged build](docs/verification.md#performance), median of 6 | 1 GiB | 3,095.7 ms | 331.12 MiB/s |
+| [0.4.0 uncapped](docs/performance.md#verified-large-fixtures) | 5 GiB | 26,398 ms | 193.96 MiB/s |
+| [0.4.0 uncapped](docs/performance.md#verified-large-fixtures) | 10 GiB | 60,837 ms | 168.32 MiB/s |
 
-The [IDM tests](docs/performance.md#historical-040-comparison-with-idm) paired BloodDM 0.4.0 with IDM 6.43 build 21. The [MDM tests](docs/mdm-benchmark.md#local-1-gib-comparison) compared earlier BloodDM builds with MDM 0.6.1 on MDM's lab server. Both reports include the test conditions, transfer rates and commands.
+The three baseline runs took 3,794, 3,612 and 3,578 ms. The [verification report](docs/verification.md#performance) also records individual runs of 2,850, 3,451 and 2,997 ms and a separate app completion test against an earlier BloodDM build.
+
+</details>
+
+### 256 MiB downloads with all three managers
+
+With a shared **64 MiB/s** limit, BloodDM 0.6.0 saved **323.0 ms** against IDM and **348.6 ms** against MDM at the median. Its median throughput was **7.7% higher than IDM’s** and **8.3% higher than MDM’s**.
+
+![Median times for 256 MiB. BloodDM took 4,212.5 ms, IDM 4,535.5 ms and MDM 4,561.1 ms.](docs/benchmark-256mib.svg)
+
+| Manager | Run 1 (ms) | Run 2 (ms) | Run 3 (ms) | Median (ms) | MiB/s | BloodDM saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **BloodDM 0.6.0** | 4,256.6 | 4,212.5 | 4,207.6 | **4,212.5** | 60.77 | — |
+| IDM 6.43 build 21 | 9,919.5 | 4,535.5 | 4,532.7 | **4,535.5** | 56.44 | 323.0 ms |
+| MDM 0.6.1 | 4,561.1 | 4,558.4 | 4,561.7 | **4,561.1** | 56.13 | 348.6 ms |
+
+We rotated the order each round and ran one app at a time. The timer included launch and shutdown. IDM’s first run may include up to 5,000 ms of waiting for its process to quit. All [nine downloads](docs/benchmark-0.6.0.json) passed SHA-256 verification after timing.
+
+<details>
+<summary>256 MiB test settings and request counts</summary>
+
+We automated BloodDM’s Modern desktop window and launched IDM and MDM from the command line. Each run wrote to a fresh folder. BloodDM and MDM each had an eight-connection limit. IDM used its defaults. The server supported byte ranges and supplied neither an ETag nor a Last-Modified header.
+
+| App | GETs in run 1 | Run 2 | Run 3 | Timing ended after |
+| --- | ---: | ---: | ---: | --- |
+| BloodDM | 1 | 1 | 1 | Closing the desktop window |
+| IDM | 11 | 10 | 9 | Requesting exit and waiting up to 5,000 ms |
+| MDM | 17 | 17 | 15 | Command exit and file size check |
+
+We divided 256 MiB by each elapsed time in seconds, then compared the unrounded median rates. The chart shows elapsed time, so a shorter bar means a faster download.
+
+</details>
+
+### 24 MiB downloads against IDM
+
+BloodDM 0.4.0 saved **106 ms** at default settings, **286 ms** with four active responses and **292 ms** without a rate limit. Each result is the median of three runs per app against IDM 6.43 build 21.
+
+![Median times for 24 MiB. BloodDM and IDM took 1,596 and 1,702 ms at defaults, 1,573 and 1,859 ms with four responses, and 87 and 379 ms uncapped.](docs/benchmark-24mib.svg)
+
+| Local test | BloodDM | IDM | BloodDM saved | BloodDM MiB/s | IDM MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default settings | **1,596 ms** | 1,702 ms | **106 ms** | 15.04 | 14.10 |
+| Four active responses max | **1,573 ms** | 1,859 ms | **286 ms** | 15.26 | 12.91 |
+| Uncapped | **87 ms** | 379 ms | **292 ms** | 275.27 | 63.31 |
+
+<details>
+<summary>All 18 timings for the 24 MiB tests</summary>
+
+The [local server](docs/performance.md#24-mib-head-to-head) sent 25,166,141 bytes per download. In the first two tests each response had its own 4 MiB/s allowance. The server limited the second test to four simultaneous responses. The third test had no rate limit.
+
+| Test | App | Run 1 (ms) | Run 2 (ms) | Run 3 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Defaults | BloodDM | 1,608.47 | 1,596.33 | 1,596.19 |
+| Defaults | IDM | 1,809.97 | 1,702.37 | 1,619.28 |
+| Four responses | BloodDM | 1,591.04 | 1,572.09 | 1,573.09 |
+| Four responses | IDM | 1,858.93 | 1,769.40 | 1,912.47 |
+| Uncapped | BloodDM | 83.66 | 94.76 | 87.19 |
+| Uncapped | IDM | 323.52 | 379.10 | 407.84 |
+
+The [default and uncapped logs](docs/defaults.json) and [four-response log](docs/equal.json) include server timings, request counts and SHA-256 checks for each run.
 
 </details>
 
