@@ -1,7 +1,7 @@
 namespace blooddm
 
 // Checked against package.blood by tests/release.py.
-priv fn app_version() -> str { "0.6.1" }
+priv fn app_version() -> str { "0.6.2" }
 
 @derive(std.Json)
 priv struct ReleaseInfo { tag_name: str, draft: bool, prerelease: bool }

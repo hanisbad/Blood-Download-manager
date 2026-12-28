@@ -319,20 +319,25 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
         let range = if !probe { "" } else if resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
         let sent = Native.ticks()
         let ready = false
+        let header_ms: u64 = 0
         if attempt == 0 && !key.is_empty() {
             scope {
                 let metadata = fork { media_info(key, m) }
                 ready = first_headers(mut wire, ep, range, m)
+                header_ms = Native.ticks()-sent
                 info = std.tasks.Task.join_ok(move metadata)
             }
         } else {
             ready = first_headers(mut wire, ep, range, m)
+            header_ms = Native.ticks()-sent
         }
         defer close_initial(mut wire)
         if m.stop.load(.Acquire) { return .Paused }
         if !ready { continue }
-        let setup_ms = std.num.max(Native.ticks() - sent, history.rtt)
-        m.setup.store(setup_ms, .Release)
+        // Learn from this response alone. Feeding the historical maximum
+        // back into the average would make one slow handshake stick forever.
+        m.setup.store(header_ms,.Release)
+        let setup_ms = std.num.max(header_ms,history.rtt)
         let r = wire.initial
         let code = status_code(r)
         let protocol = protocol_used(r)

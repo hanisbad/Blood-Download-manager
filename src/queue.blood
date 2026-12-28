@@ -9,6 +9,7 @@ priv struct App {
     removing: Set<u64> = Set.new<u64>()
     updates: UpdateState = UpdateState {}
     closing: bool = false
+    collecting: bool = false
     save_failed: bool = false
 }
 
@@ -58,19 +59,34 @@ priv fn persist(mut a: App) needs { std.sys.Fs } {
     a.save_failed = !save_text(a.file, std.json.encode(a.lib))
 }
 
-// Allocate names at confirmation time. Pending browser tickets do not reserve
-// a path until their destination is known. Never rename an existing file.
-priv fn available_name(lib: Library, folder: str, original: str) -> str needs { Disk } {
-    let name = next_name(folder, original)
-    let count: u64 = 0
-    while count < 10000 && !name.is_empty() {
-        let busy = for job in lib.jobs {
-            if job.state != "Choose folder" && job.folder == folder && job.state != "Finished" &&
-                std.text.ascii_lower_str(job.name) == std.text.ascii_lower_str(name) { break true }
-        } else { false }
-        if !busy && !exists(local_path(folder, name)) { return name }
-        count += 1
-        name = numbered(original, count)
+// All names in one submission or folder confirmation share this index.
+// Pending tickets reserve nothing until their actual folder is chosen.
+priv struct Reservations {
+    folder: str = ""
+    busy: Set<str> = Set.new<str>()
+    suffix: Map<str,u64> = Map.new<str,u64>()
+}
+
+priv fn available_name(mut names: Reservations, lib: Library, folder: str, original: str) -> str needs { Disk } {
+    if names.folder != folder {
+        names = Reservations { folder: folder.clone() }
+        for job in lib.jobs {
+            if job.state != "Choose folder" && job.state != "Finished" && job.folder == folder {
+                let _ = names.busy.insert(std.text.ascii_lower_str(job.name))
+            }
+        }
+    }
+    // Repeated URLs often suggest the same name. Continue from the last
+    // suffix, checking both the batch and the actual filesystem each time.
+    let base = std.text.ascii_lower_str(original)
+    let first = names.suffix.get(base) ?? 0
+    for n in first..10000 {
+        let candidate = numbered(original,n)
+        let key = std.text.ascii_lower_str(candidate)
+        if names.busy.contains(key) || exists(local_path(folder,candidate)) { continue }
+        let _ = names.busy.insert(move key)
+        names.suffix.insert(move base,n+1)
+        return candidate
     }
     ""
 }
@@ -82,16 +98,21 @@ priv fn directory(folder: str) -> bool needs { Disk } {
 }
 
 priv fn enqueue(mut a: App, url: str, suggested: str) -> bool needs { Disk } {
-    let .Some(ep) = endpoint(url) else { return false }
-    let original = if suggested.is_empty() { suggested_name(ep.path) } else { suggested_name(suggested) }
-    enqueue_source(mut a,url,original,"",0)
+    let names = Reservations {}
+    enqueue_link(mut a,url,suggested,mut names)
 }
 
-priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u64) -> bool needs { Disk } {
-    if !directory(a.session_folder) { a.session_folder = "" }
+priv fn enqueue_link(mut a: App, url: str, suggested: str, mut names: Reservations) -> bool needs { Disk } {
+    let .Some(ep) = endpoint(url) else { return false }
+    let original = if suggested.is_empty() { suggested_name(ep.path) } else { suggested_name(suggested) }
+    enqueue_source(mut a,url,original,"",0,mut names)
+}
+
+priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u64, mut names: Reservations) -> bool needs { Disk } {
+    if names.folder.is_empty() && !directory(a.session_folder) { a.session_folder = "" }
     let ask = a.session_folder.is_empty()
     let folder = if ask { a.lib.folder.clone() } else { a.session_folder.clone() }
-    let name = if ask { original.clone() } else { available_name(a.lib, folder, original) }
+    let name = if ask { original.clone() } else { available_name(mut names,a.lib, folder, original) }
     if name.is_empty() { return false }
     a.lib.jobs.push(Job { id: job_id(), url: url.clone(), name, folder, bt_id: bt_id.clone(), total,
         state: if ask { "Choose folder" } else { "Queued" } })
@@ -108,6 +129,7 @@ priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
     let requested = destination_name(raw)
     let folder = destination_folder(raw,requested,a.lib.folder)
     let remember = Win.send(Win.ctrl(d,192),0xf0,0,0) == 1
+    let names = Reservations {}
     for i in 0..a.lib.jobs.len() {
         if a.lib.jobs[i].state != "Choose folder" { continue }
         let first = a.lib.jobs[i].id == a.view.prompt
@@ -126,7 +148,7 @@ priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
                 return
             }
         }
-        let name = available_name(a.lib,folder,if first { requested } else { original })
+        let name = available_name(mut names,a.lib,folder,if first { requested } else { original })
         if name.is_empty() {
             if first { save_error(d,"Choose another folder") }
             return
@@ -170,7 +192,7 @@ priv fn remove(mut lib: Library, index: u64) needs { Disk } {
     if old.id != 0 && old.state != "Finished" { discard_parts(old) }
 }
 
-priv fn row_action(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, Shell } {
+priv fn row_action(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, Shell, std.sys.Fs } {
     let index = selected(a.view)
     if index >= a.lib.jobs.len() { return }
     let w = a.view.w
@@ -182,6 +204,7 @@ priv fn row_action(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { W
             a.lib.jobs[index].state = "Queued"
             a.lib.jobs[index].detail = ""
             if a.view.filter == 3 || a.view.filter == 5 { a.view.filter = 0 }
+            return // schedule saves resumed jobs once their workers start
         } else if id != 115 { pause(mut a.lib.jobs[index], m) }
     } else {
         let name = a.lib.jobs[index].name.clone()
@@ -192,6 +215,7 @@ priv fn row_action(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { W
         remove(mut a.lib, index)
         Win.focus(Win.ctrl(w, 121))
     }
+    persist(mut a)
 }
 
 priv fn act(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Disk, Shell, Gdi, Registry, Bridge, std.sys.Env, std.sys.Fs } {
@@ -323,7 +347,8 @@ priv fn act(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Dis
         141 | 144 | 148 | 156 | 172 => a.lib.limit = id - 140
         150 => { Win.post(w, 16, 0, 0)
             return }
-        115 | 116 | 117 | 123 => row_action(mut a, id, m)
+        115 | 116 | 117 | 123 => { row_action(mut a, id, m)
+            return }
         106 => {
             let folder = browse(w)
             if !folder.is_empty() {
@@ -358,6 +383,7 @@ priv fn act(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs { Win, Dis
                 for job in mut a.lib.jobs {
                     if job.state == "Paused" { job.state = "Queued" }
                 }
+                return
             }
         }
         114 => {
@@ -646,6 +672,7 @@ priv fn release_worker(move worker: Worker) {
 priv fn serve(move pool: Worker) needs { Native, Http, Events, Disk, std.sys.Fs, std.tasks.Tasks } {
     let t = Transport {}
     defer close_transport(t)
+    if pool.persistent { prepare_session(mut t) }
     while true {
         let entry = pool.work.recv_timeout(30000000000)
         let item = match move entry {

@@ -1,6 +1,6 @@
 Package {
     name: "blooddm"
-    version: "0.6.1"
+    version: "0.6.2"
     toolchain: "0.0.25"
     entry: "blooddm.main"
     windows: Windows { product: "Blood Download Manager", description: "Blood Download Manager", icon: "assets/blooddm.ico" }

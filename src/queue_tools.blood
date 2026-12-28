@@ -92,11 +92,12 @@ priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
     let filter = a.view.filter
     let category = a.view.category
     let selected_new = a.view.select_new
+    let names = Reservations {}
     let error = ""
     for i in 0..lines.len() {
         let url = lines[i].trim()
         if url.is_empty() { continue }
-        if !enqueue(mut a, url, "") {
+        if !enqueue_link(mut a,url,"",mut names) {
             error = if endpoint(url).is_none() { tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","${i+1}") }
                 else { tr(w,"Could not reserve a file name for line {n}.").replace("{n}","${i+1}") }
             break
@@ -142,8 +143,8 @@ priv fn queue_command(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs 
         } else {
             a.view.stop_in = 0
             pause_all(mut a, m)
+            persist(mut a)
         }
-        persist(mut a)
         return
     }
     if a.view.page == 6 {
@@ -183,7 +184,6 @@ priv fn queue_command(mut a: App, id: u64, m: Vec<std.sync.Shared<Work>>) needs 
         file_mode(mut a.view, false)
         a.view.filter = 0
         a.view.category = 0
-        persist(mut a)
         navigate(mut a.view, 0)
     }
 }

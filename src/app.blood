@@ -217,8 +217,20 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
             persist(mut a)
             if m.is_empty_linear() { break }
             Win.enable(w, 0)
-        } else if msg.window == w && ((msg.code == 0x113 && msg.a == 1) ||
+        } else if msg.window == w && ((msg.code == 0x113 && (msg.a == 1 || msg.a == 10)) ||
             (msg.code == 0x8005 && a.view.live.contains(msg.a))) {
+            // A burst of small files can finish a few milliseconds apart.
+            // Collect them in one queue save and redraw. The last completion,
+            // shutdown and the regular progress tick always drain immediately.
+            if msg.code == 0x8005 && !a.closing && m.len_linear() >= 4 && results.len() < m.len_linear() {
+                if !a.collecting { a.collecting = Win.timer(w,10,16,0) != 0 }
+                if a.collecting { continue }
+            }
+            if msg.code == 0x113 && msg.a == 10 && !a.collecting { continue }
+            if a.collecting {
+                Win.stop_timer(w,10)
+                a.collecting = false
+            }
             if !tick(mut a, mut m, results) {
                 if !a.closing && work.len() != 0 { return true }
                 continue
