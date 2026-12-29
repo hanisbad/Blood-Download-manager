@@ -126,21 +126,23 @@ def run(out):
         original = [bounds(h) for h in pictures]
         assert original[0][2] < original[1][0]
         time.sleep(.22)
-        capture(out/"setup-layout.png", dialog)
+        capture(out/"setup-blood.png", dialog)
         theme = next(h for h in ctrls if classname(h) == "ComboBox")
         assert u.SendMessageW(theme, 0x146, 0, 0) == 2
         assert u.SendMessageW(theme, 0x147, 0, 0) == 1
-        blue = u.SendMessageW(dialog, 0x7F, 1, 0)
-        assert blue
-        for index in (1, 0):
+        blood_icon = u.SendMessageW(dialog, 0x7F, 1, 0)
+        assert blood_icon
+        # Fresh setup starts on Blood. Leave Neutral selected so the
+        # upgrade test can switch back to Blood and verify the shortcut.
+        for index in (0, 1, 0):
             assert u.SendMessageW(theme, 0x14e, index, 0) == index
             u.SendMessageW(u.GetParent(theme), 0x111, u.GetDlgCtrlID(theme) | 1 << 16, theme)
-            wait(lambda: (u.SendMessageW(dialog,0x7F,1,0) != blue) == bool(index), 3)
+            icon = u.SendMessageW(dialog, 0x7F, 1, 0)
+            assert icon and (icon == blood_icon) == (index == 1)
             assert all(u.SendMessageW(h,0x173,0,0) for h in pictures)
-            if index:
-                time.sleep(.17)
-                capture(out/"setup-blood.png", dialog)
             assert [bounds(h) for h in pictures] == original, [bounds(h) for h in pictures]
+        time.sleep(.17)
+        capture(out/"setup-layout.png", dialog)
         for index, target in ((1,modern), (0,classic), (1,modern)):
             u.SendMessageW(pictures[index], 0x201, 1, 0x00080008)
             u.SendMessageW(pictures[index], 0x202, 0, 0x00080008)
@@ -156,6 +158,8 @@ def run(out):
         assert u.PostMessageW(u.GetDlgItem(dialog, 3), 0xf5, 0, 0)
         dialog, ctrls = wait(lambda: find_page(proc.pid, "Theme"))
         wait(lambda: checked(next(h for h in ctrls if title(h) == "Modern")))
+        theme = next(h for h in ctrls if classname(h) == "ComboBox")
+        assert u.SendMessageW(theme, 0x147, 0, 0) == 0
         assert u.PostMessageW(u.GetDlgItem(dialog, 1), 0xf5, 0, 0)
         dialog, ctrls = wait(lambda: find_page(proc.pid, "Google Chrome"))
         assert all(checked(next(h for h in ctrls if title(h) == label))
@@ -173,8 +177,8 @@ def run(out):
         assert registration() == str(DEST)
         assert (DEST/"language.txt").read_text() == "en"
         assert (DEST/"layout.txt").read_text().startswith("modern|")
-        assert (DEST/"theme.txt").read_text().startswith("blood|")
-        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"src/assets/red.ico").read_bytes()
+        assert (DEST/"theme.txt").read_text().startswith("neutral|")
+        assert (DEST/"BloodDM.ico").read_bytes() == (ROOT/"src/assets/blooddm.ico").read_bytes()
         assert (DEST/"Blood Test.lnk").is_file()
         for item in ("BloodDM.exe", "chrome/manifest.json", "firefox/manifest.json", "docs/browser-install.html"):
             assert sha256((ROOT/"dist"/item).read_bytes()).digest() == sha256((DEST/item).read_bytes()).digest()
