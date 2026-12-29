@@ -61,9 +61,27 @@ def rejected_queue(exe):
             close(proc)
 
 
+def unknown_length(exe):
+    with Origin() as server, tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        proc = launch(exe,home)
+        try:
+            assert send(exe,home,dict(op="download",url=server.url+"/chunked",name="unknown.bin",size=0))
+            wait(lambda: u.IsWindowVisible(ctrl(194)))
+            assert text(394) == ""
+            assert json.loads((home/"queue.json").read_text("utf8"))["jobs"][0]["total"] == 0
+            choose(home)
+            wait(lambda: (home/"unknown.bin").exists())
+            assert (home/"unknown.bin").read_bytes() == BODY
+            print("Unknown length stayed blank until the chunked transfer finished")
+        finally:
+            close(proc)
+
+
 def main(exe):
     assert not window()
     rejected_queue(exe)
+    unknown_length(exe)
     with Origin() as server, tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         fresh = reply(exe, home, {"op": "ping"})

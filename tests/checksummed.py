@@ -79,7 +79,7 @@ def pending_checks(exe, server):
             server.version = 2 if scenario == "changed" else 1
             server.requests.clear()
             entry = dict(id=91,name="checked.bin",url=f"{server.url}/{mode}/checked.bin",
-                         folder=str(root),done=len(BODY),total=len(BODY),state="Paused")
+                         folder=str(root),done=0,total=0,elapsed_ms=400,state="Paused")
             (root/"queue.json").write_text(json.dumps(dict(chosen=True,classic=False,
                                                           folder=str(root),jobs=[entry])))
             partial = root/".blooddm-91.part"
@@ -102,6 +102,8 @@ def pending_checks(exe, server):
                 assert server.requests[0][1] == "bytes=0-0", server.requests
                 if scenario in ("probe","whole"):
                     assert len(server.requests) == 1, server.requests
+                    job = json.loads((root/"queue.json").read_text("utf8"))["jobs"][0]
+                    assert job["done"] == job["total"] == len(BODY) and job["elapsed_ms"] > 400, job
                 else:
                     assert len(server.requests) > 1, server.requests
                 assert final.read_bytes() == (BODY[::-1] if scenario=="changed" else BODY)

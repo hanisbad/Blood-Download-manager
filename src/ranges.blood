@@ -13,6 +13,43 @@ priv struct Ranges {
     pending: Vec<Span> = []
     live: Vec<Span>
     split_live: bool
+    split_floor: u64 = 1
+}
+
+// The first request can double as validation for a saved strong ETag.
+// Freeze the partition count so a live limit change cannot move its end.
+priv struct ResumeRange {
+    start: u64 = 0
+    end: u64 = 0
+    size: u64 = 0
+    requests: u64 = 0
+    tag: str = ""
+}
+
+priv fn span_start(j: Journal, span: Span) -> u64 {
+    aligned_at(j.size,j.written.len(),span.head,j.aligned)+j.written[span.head]
+}
+
+priv fn span_end(j: Journal, span: Span) -> u64 {
+    aligned_at(j.size,j.written.len(),span.end,j.aligned)
+}
+
+priv fn first_missing(j: Journal, id: u64, width: u64, siblings: u64, setup: u64) -> ResumeRange {
+    if j.size <= 8192 || j.size > 0x7fffffffffffffff || !strong_tag(j.tag) ||
+        !verified(j,id,j.tag,j.size) { return ResumeRange {} }
+    let remaining = j.size
+    for bytes in j.written { remaining -= bytes }
+    if remaining == 0 || remaining == j.size { return ResumeRange {} }
+    let lanes = std.num.min(width,j.written.len())
+    let initial = std.num.min(lanes,std.num.max(1u64,8/siblings))
+    let capacity = std.num.min(lanes,std.num.max(1u64,32/siblings))
+    // Without a timing sample, give a short contiguous hole a chance to
+    // finish in the first response. The pump can split it if it proves slow.
+    let requests = if setup == 0 && remaining <= 16777216 { 1u64 }
+        else { resume_requests(remaining,initial,capacity,setup) }
+    let plan = plan_ranges(j,lanes,false,requests)
+    let span = plan.pending[0]
+    ResumeRange { start: span_start(j,span), end: span_end(j,span), size: j.size, requests, tag: j.tag.clone() }
 }
 
 // A small resume needs one round of parallel requests on a slow link.
@@ -25,8 +62,7 @@ priv fn resume_requests(bytes: u64, initial: u64, ceiling: u64, setup: u64) -> u
 
 priv fn plan_ranges(j: Journal, width: u64, seeded: bool, requests: u64) -> Ranges {
     let plan = Ranges { live: Vec.filled<Span>(width, Span {}), split_live: seeded && j.size >= 1048576 }
-    // A resumed file has already paid for the metadata request. Issue
-    // disjoint bounded spans so the requested ranges exclude every saved byte.
+    // Group adjacent holes without requesting any saved bytes.
     let count = j.written.len()
     let missing: u64 = 0
     let i: u64 = 0
@@ -74,7 +110,7 @@ priv fn claim_span(mut plan: Ranges, key: u64) -> bool {
         return true
     }
     if !plan.split_live { return false }
-    let longest: u64 = 1
+    let longest = plan.split_floor
     let owner = key
     for i in 0..plan.live.len() {
         let length = plan.live[i].end - plan.live[i].head
@@ -91,11 +127,63 @@ priv fn claim_span(mut plan: Ranges, key: u64) -> bool {
     true
 }
 
+// Split the longest predicted tail. Equal finish times put the new lane's
+// share at rn*(bytes-ro*setup)/(ro+rn). Evaluate both adjacent boundaries
+// because an aligned head may already be partly written. Estimates never
+// determine file offsets: only whole, untouched journal entries move.
+priv fn claim_weighted(mut plan: Ranges, key: u64, rates: Vec<u64>, setup: u64, j: Journal) -> bool {
+    if !plan.pending.is_empty() || !plan.split_live || rates[key] == 0 {
+        return claim_span(mut plan,key)
+    }
+    let rn = rates[key]
+    let owner = key
+    let middle: u64 = 0
+    let longest: u64 = 0
+    let floor = std.num.max(1u64,plan.split_floor)
+    for i in 0..plan.live.len() {
+        let span = plan.live[i]
+        if i == key || span.end <= span.head+floor { continue }
+        let ro = if rates[i] == 0 { rn } else { rates[i] }
+        let start = span_start(j,span)
+        let end = span_end(j,span)
+        let bytes = end-start
+        let solo = bytes/ro
+        if solo <= setup || solo <= longest { continue }
+        // Divide first to avoid multiplying a potentially huge file by a rate.
+        // Rates are bounded by one receive buffer per millisecond.
+        let available = bytes-ro*setup
+        let sum = ro+rn
+        let steal = available/sum*rn + (available%sum)*rn/sum
+        let low = span.head+floor
+        let high = span.end-1
+        while low < high {
+            let mid = (low+high)/2
+            if aligned_at(j.size,j.written.len(),mid,j.aligned) < end-steal { low = mid+1 }
+            else { high = mid }
+        }
+        let best = solo
+        for cut in std.num.max(span.head+floor,low-1)..low+1 {
+            let at = aligned_at(j.size,j.written.len(),cut,j.aligned)
+            let finish = std.num.max((at-start)/ro,setup+(end-at)/rn)
+            if finish >= best { continue }
+            best = finish
+            owner = i
+            middle = cut
+            longest = solo
+        }
+    }
+    if owner == key { return false }
+    let end = plan.live[owner].end
+    plan.live[owner].end = middle
+    plan.live[key] = Span { head: middle, end }
+    true
+}
+
 priv fn spare_work(plan: Ranges) -> bool {
     if !plan.pending.is_empty() { return true }
     if !plan.split_live { return false }
     for span in plan.live {
-        if span.end > span.head + 1 { return true }
+        if span.end > span.head + plan.split_floor { return true }
     }
     false
 }

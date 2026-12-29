@@ -26,7 +26,7 @@ def main(exe, screens):
         other = r"D:\Trips & photos"
         names = [("Itinerary.pdf", 201200, home), ("Workshop.mp4", 73101022, home),
                  ("Lighthouse.jpg", 2122009, other), ("Family photos.zip", 25166141, other),
-                 ("Travel guide.pdf", 9070122, other), ("Midnight.wav", 19001400, home)]
+                 ("Travel guide.pdf", 9070122, other.replace("\\", "/")), ("Midnight.wav", 19001400, home)]
         jobs = [dict(id=i, name=name, url="", folder=folder, state="Finished",
                      done=size, total=size, detail="", elapsed_ms=0)
                 for i, (name, size, folder) in enumerate(names, 1)]

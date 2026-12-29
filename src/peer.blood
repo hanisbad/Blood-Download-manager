@@ -55,6 +55,12 @@ priv fn inspect_torrent(value: str, mut io: PeerState, mut name: str, mut id: st
     code.to_u64()
 }
 
+// Poll uses only the live instance. Keep separate output buffers for the ABI.
+priv fn poll_peer(mut io: PeerState, empty: [u16], mut name: Vec<u16>, mut id: Vec<u16>) -> u64 needs { Disk } {
+    Disk.peer(2,mut io,empty,empty,empty,empty,
+        mut name.items.slice_mut(0,1),mut id.items.slice_mut(0,1)).to_u64()
+}
+
 priv fn receive_torrent(job: Job, m: Meter) -> Outcome needs { Disk, Native } {
     if m.stop.load(.Acquire) { return .Paused }
     let io = PeerState { limit: m.limit_bps.load(.Acquire) }
@@ -67,20 +73,28 @@ priv fn receive_torrent(job: Job, m: Meter) -> Outcome needs { Disk, Native } {
         m.checking.store(false,.Release)
     }
     let checked = false
-    m.lanes.store(1,.Release)
+    let empty = wide("")
+    let name = Vec.filled<u16>(1,0)
+    let id = Vec.filled<u16>(1,0)
     while !m.stop.load(.Acquire) {
         io.limit = m.limit_bps.load(.Acquire)
-        code = peer_action(2,mut io,job)
+        code = poll_peer(mut io,empty,mut name,mut id)
         if code != 0 { return .Torrent(code) }
         m.peers.store(io.peers,.Release)
         m.upload.store(io.upload,.Release)
-        m.checking.store(io.phase == 2,.Release)
+        // Discovery has no payload counters. Leave saved progress intact.
+        if io.phase < 2 || io.total == 0 {
+            Native.sleep(80)
+            continue
+        }
         m.total.store(io.total,.Release)
+        m.done.store(io.done,.Release)
+        m.checking.store(io.phase == 2,.Release)
+        if !checked { m.lanes.store(1,.Release) }
         if !checked && io.phase >= 3 {
             m.reused.store(std.num.min(job.done,io.done),.Release)
             checked = true
         }
-        m.done.store(io.done,.Release)
         if io.phase == 4 {
             if m.stop.load(.Acquire) { return .Paused }
             code = peer_action(3,mut io,job)

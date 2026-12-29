@@ -7,6 +7,7 @@ priv struct Wire {
     conn: u64
     port: u64
     initial: u64 = 0
+    seed: ResumeRange = ResumeRange {}
 }
 
 priv fn begin_request(conn: u64, ep: Endpoint, context: u64) -> u64 needs { Http, Events } {
@@ -81,7 +82,8 @@ priv fn receive(mut wire: Wire, file: u64, end: u64, m: Meter) -> Outcome needs 
     let status = Word {}
     let block: u64 = 65536
     while !m.stop.load(.Acquire) {
-        let want = read_size(m, std.num.min(block, end - pos))
+        let rate = m.limit_bps.load(.Acquire)
+        let want = read_size(rate, std.num.min(block, end - pos))
         if want == 0 { return .Complete }
         let sent = Native.ticks()
         if !read_async(wire.initial, mut buf.items.slice_mut(0, want), want, blocks) { return .Network }
@@ -98,7 +100,7 @@ priv fn receive(mut wire: Wire, file: u64, end: u64, m: Meter) -> Outcome needs 
         }
         if n > want { return .Changed }
         if blocks { block = next_read(block, buf.len(), Native.ticks()-sent) }
-        if !pace(mut clock, m, n) { return .Paused }
+        if !pace_stream(mut clock, m, rate, n) { return .Paused }
         let began = std.perf.now_ns()
         if !write_at(file, buf[0..n], pos) { return .Storage }
         let _ = m.disk_ns.fetch_add(std.perf.now_ns()-began,.Relaxed)
@@ -108,11 +110,4 @@ priv fn receive(mut wire: Wire, file: u64, end: u64, m: Meter) -> Outcome needs 
         let _ = m.parts[0].fetch_add(n, .Relaxed)
     }
     .Paused
-}
-
-priv fn complete_range(value: str) -> u64 {
-    let fields = value.split("/")
-    if fields.len() != 2 { return 0 }
-    let n = std.num.parse_u64(fields[1]) ?? 0
-    probe_size(value, n)
 }

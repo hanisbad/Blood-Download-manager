@@ -56,8 +56,21 @@ priv fn check_release(mut a: App, requests: std.sync.Channel<bool>, manual: bool
     let now = ticks.value/10000000
     if !manual && !update_due(now,std.num.parse_u64(read_text(stamp)) ?? 0) { return }
     a.updates.checking = true
-    let _ = save_text(stamp,"$now")
     let _ = requests.send(true)
+}
+
+// An offline start gets another chance on the next hourly timer or launch.
+// Only a valid stable release starts the daily cooldown.
+priv fn record_release(mut a: App, move version: str) needs { Native, std.sys.Fs } {
+    if !version.is_empty() {
+        let ticks = Word {}
+        Native.wall(mut ticks)
+        let now = ticks.value/10000000
+        let _ = save_text(local_path(a.root,"last-update-check.txt"),"$now")
+    }
+    a.updates.checking = false
+    a.updates.latest = move version
+    a.updates.ready = true
 }
 
 priv fn update_worker(w: u64, requests: std.sync.Channel<bool>, replies: std.sync.Channel<str>, stop: Meter)

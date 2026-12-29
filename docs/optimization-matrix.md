@@ -6,7 +6,7 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | --- | --- | --- |
 | 1. Continuous adaptive parallelism | Implemented, measured | The engine starts with one to eight requests per file. It adds ranges when throughput improves and enough work remains. |
 | 2. Dynamic segment splitting | Partial | A free worker can take the second half of a long span at an unwritten section boundary. Each section has one writer. |
-| 3. Adaptive segment sizes | Implemented, measured | Ticket quantum scales from 1 MiB to 16 MiB by file size. Large fixtures completed with exact hashes. |
+| 3. Adaptive segment sizes | Implemented, measured | Files over 64 MiB through 1 GiB use a 4 or 8 MiB target based on file size, measured throughput and setup time. Idle workers can split the last two small sections after a sustained slow sample. Journals retain at most 1,024 sections. |
 | 4. Endgame acceleration | Gated | Duplicate tail requests are disabled. First-writer-wins hedging needs per-piece hashes and a duplicate-byte budget. |
 | 5. Weighted segment allocation | Partial | Equal boundaries plus work stealing are active. Rate-weighted boundaries are not enabled. |
 | 6. Predictive scheduling | Partial | The engine estimates remaining time from bytes received in this session and avoids splitting a nearly finished response. Pending ranges and retries still run. |
@@ -35,7 +35,7 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | 29. Disk backpressure | Implemented, measured | Each slot waits for its prior write before submitting another. |
 | 30. Parallel integrity verification | Partial, measured | Optional CLI SHA-256 validation uses Windows CNG with bounded reads. It runs after transfer, not in parallel. |
 | 31. HTTP 429/rate-limit handling | Implemented, measured | 429 and 503 use `Retry-After` plus bounded exponential delay. `tests/retry.py` passes. |
-| 32. Preserve validated ranges | Implemented, measured | The journal retains completed offsets through temporary failures and restarts. |
+| 32. Preserve validated ranges | Implemented, measured | A strong ETag allows the first missing range to validate a resume. An aligned journal can recover a final write padded to the next 4 KiB boundary. Tests cover extra sectors, changed content and invalid responses. |
 | 33. Adaptive timeouts | Partial | WinHTTP timeouts are bounded and consistent. They are not yet learned per origin. |
 | 34. Exponential retry backoff with jitter | Implemented, measured | Four retries use capped exponential delays and deterministic small jitter. |
 | 35. Automatic network recovery | Implemented, measured | Failed ranges recover without discarding validated ranges. Drop and retry tests pass. |
@@ -48,7 +48,7 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | 42. Delta downloads | Gated | No basis file is read without an explicit recipe. |
 | 43. Verified content deduplication | Gated | No local file is reused without an explicit trusted hash recipe. |
 | 44. Concurrent-file downloading | Implemented, measured | All approved files can start together. See [desktop tests and timings](parallel-downloads.md). |
-| 45. Dynamic bandwidth allocation across jobs | Implemented, measured | An optional cap is split across active jobs. Changes to the cap and job count take effect during transfer. |
+| 45. Dynamic bandwidth allocation across jobs | Implemented, measured | Active jobs share the cap. Multipart reads wait for their own deadlines while the worker processes other network and disk completions. A new limit applies to newly issued reads. |
 
 ## Algorithm ideas
 

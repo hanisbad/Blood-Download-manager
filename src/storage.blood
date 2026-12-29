@@ -12,6 +12,8 @@ priv struct Offset {
 priv shareable extern service Disk {
     fn peer(op: u32, mut io: PeerState, @ptr source: [u16], @ptr stage: [u16], @ptr dest: [u16], @ptr expected: [u16], @ptr mut name: [u16], @ptr mut id: [u16]) -> u32 = "bdm_peer"
     fn new_event(sa: u64, manual: i32, state: i32, name: u64) -> u64 = "CreateEventW"
+    fn signal_event(event: u64) -> i32 = "SetEvent"
+    fn wait_event(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
     fn read_pages(file: u64, addr: u64, n: u32, unused: u64, mut at: Offset) -> i32 = "ReadFile"
     fn hash_pages(hash: u64, addr: u64, n: u32, flags: u32) -> i32 = "BCryptHashData"
     fn put_offset(destination: u64, src: Offset, bytes: u64) = "RtlMoveMemory"
@@ -40,18 +42,33 @@ priv shareable extern service Disk {
     fn move_file(@ptr src: [u16], @ptr dst: [u16]) -> i32 = "MoveFileW"
     fn replace_file(@ptr src: [u16], @ptr dst: [u16], flags: u32) -> i32 = "MoveFileExW"
     fn delete(@ptr path: [u16]) = "DeleteFileW"
+    fn delete_checked(@ptr path: [u16]) -> i32 = "DeleteFileW"
     fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
     fn guid(@ptr mut data: [u64]) -> i32 = "CoCreateGuid"
 }
 
 priv fn job_id() -> u64 needs { Disk } {
     let data = Vec.filled<u64>(2, 0)
-    if Disk.guid(mut data.items.slice_mut(0, 2)) != 0 { return std.perf.now_ns() }
+    if Disk.guid(mut data.items.slice_mut(0, 2)) != 0 || data[0] == 0 { return std.num.max(1u64,std.perf.now_ns()) }
     data[0]
 }
 
 priv fn exists(path: str) -> bool needs { Disk } {
     Disk.attributes(wide(path)) != std.u32.MAX
+}
+
+// A stale journal must be gone before its staging file can be reset.
+priv fn remove_file(path: str) -> bool needs { Disk } {
+    let name = wide(path)
+    defer keep(name)
+    if Disk.delete_checked(name) != 0 { return true }
+    let code = Disk.error()
+    code == 2 || code == 3
+}
+
+priv fn is_sparse(path: str) -> bool needs { Disk } {
+    let attrs = Disk.attributes(wide(path))
+    attrs != std.u32.MAX && attrs & 0x200 != 0
 }
 
 priv fn length(file: u64) -> u64 needs { Disk } {
@@ -93,6 +110,22 @@ priv fn discard_parts(job: Job) needs { Disk } {
     }
     Disk.delete(wide(staging(job)))
     Disk.delete(wide(journal_path(job)))
+}
+
+priv enum TextRead { Missing, Failed, Ok(str) }
+
+// Only a confirmed missing path allows a caller to initialize a new file.
+priv fn read_text_checked(path: str, limit: u64) -> TextRead needs { Disk, std.sys.Fs } {
+    let name = wide(path)
+    defer keep(name)
+    if Disk.attributes(name) == std.u32.MAX {
+        let code = Disk.error()
+        if code == 2 || code == 3 { return .Missing }
+        return .Failed
+    }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, limit) else { return .Failed }
+    let .Ok(value) = try data.to_str() else { return .Failed }
+    .Ok(value)
 }
 
 priv fn read_text(path: str) -> str needs { std.sys.Fs } {

@@ -8,6 +8,8 @@ priv struct Count { value: u32 = 0 }
 
 priv shareable extern service Http {
     fn query_option(h: u64, key: u32, mut value: Count, mut len: Count) -> i32 = "WinHttpQueryOption"
+    fn query_wide(h: u64, key: u32, @ptr mut buf: [u16], mut len: Count) -> i32 = "WinHttpQueryOption"
+    fn last_error() -> u32 = "GetLastError"
     fn proxy(@ptr agent: [u16], proxy: u32, @ptr address: [u16], bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
     fn open(@ptr agent: [u16], proxy: u32, proxy_name: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
     fn timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
@@ -28,11 +30,89 @@ priv fn wide(s: str) -> Vec<u16> {
     std.sys.utf8_to_utf16_nul(s)
 }
 
+priv enum HeaderValue { Missing, Oversized, Value(str) }
+
+// WinHTTP reports byte counts including space for the terminator on failure,
+// excluding it on success. Only ERROR_WINHTTP_HEADER_NOT_FOUND means absent.
+priv fn read_header(r: u64, kind: u32, name: Vec<u16>) -> HeaderValue needs { Http } {
+    let cap: u64 = 1024
+    for _attempt in 0..2 {
+        let data = Vec.filled<u16>(cap, 0)
+        // No buffer release between a failed query and GetLastError.
+        defer keep(data)
+        let size = Count { value: (cap * 2).to_u32() }
+        let ok = if name.is_empty() {
+            Http.query(r, kind, 0, mut data.items.slice_mut(0, cap), mut size, 0)
+        } else {
+            Http.query_named(r, kind, name, mut data.items.slice_mut(0, cap), mut size, 0)
+        }
+        if ok != 0 {
+            let units = size.value.to_u64() / 2
+            if size.value % 2 != 0 || units >= cap { return .Oversized }
+            let decoded: Option<str> = try std.utf16.utf16_to_utf8_strict(data[0..units])
+            let .Some(value) = move decoded else { return .Oversized }
+            return .Value(value.trim())
+        }
+        let err = Http.last_error()
+        if err == 12150 { return .Missing }
+        let need = (size.value.to_u64() + 1) / 2
+        if err != 122 || need <= cap || need > 8192 { return .Oversized }
+        cap = need
+    }
+    .Oversized
+}
+
+priv fn query_header(r: u64, kind: u32) -> HeaderValue needs { Http } {
+    read_header(r, kind, [])
+}
+
+priv fn query_named_header(r: u64, name: str) -> HeaderValue needs { Http } {
+    read_header(r, 65535, wide(name))
+}
+
+priv fn checked_value(move field: HeaderValue) -> (bool, str) {
+    match move field {
+        .Missing => (true, "")
+        .Oversized => (false, "")
+        .Value(value) => (true, value)
+    }
+}
+
+priv fn query_header_checked(r: u64, kind: u32) -> (bool, str) needs { Http } {
+    checked_value(query_header(r, kind))
+}
+
+priv fn query_named_checked(r: u64, name: str) -> (bool, str) needs { Http } {
+    checked_value(query_named_header(r, name))
+}
+
 priv fn header(r: u64, kind: u32) -> str needs { Http } {
-    let data = Vec.filled<u16>(1024, 0)
-    let size = Count { value: 2048 }
-    if Http.query(r, kind, 0, mut data.items.slice_mut(0, 1024), mut size, 0) == 0 { return "" }
-    std.utf16.utf16_to_utf8_lossy(data[0..size.value.to_u64() / 2]).trim()
+    query_header_checked(r, kind).1
+}
+
+// Effective URL after permitted redirects (WINHTTP_OPTION_URL = 34).
+// Bind parallel ranges to the same target resource so identical ETags on
+// different redirect destinations cannot be stitched together.
+priv fn effective_url(r: u64) -> str needs { Http } {
+    let cap: u64 = 1024
+    for _attempt in 0..2 {
+        let data = Vec.filled<u16>(cap, 0)
+        defer keep(data)
+        let size = Count { value: (cap * 2).to_u32() }
+        if Http.query_wide(r, 34, mut data.items.slice_mut(0, cap), mut size) != 0 {
+            let n = size.value.to_u64() / 2
+            if size.value % 2 != 0 || n == 0 || n > cap { return "" }
+            if data[n-1] == 0 { n -= 1 }
+            // A lossy conversion could collapse two different resources.
+            for i in 0..n { if data[i] == 0 { return "" } }
+            return std.utf16.utf16_to_utf8_strict(data[0..n]) ?? ""
+        }
+        if Http.last_error() != 122 { return "" }
+        let need = (size.value.to_u64() + 1) / 2
+        if need <= cap || need > 16384 { return "" }
+        cap = need
+    }
+    ""
 }
 
 priv fn status_code(r: u64) -> u64 needs { Http } {
@@ -51,11 +131,28 @@ priv fn timestamp(s: str) -> u64 needs { Http } {
     ticks[0] / 10000000
 }
 
-// RFC 9110 sections 8.8.2 and 13.1.5. Never send a weak tag in If-Range.
+// A saved ETag can become a request header before we hear from the server.
+// Accept only a quoted opaque tag, with no embedded quotes or controls.
+priv fn strong_tag(tag: str) -> bool {
+    if tag.len() < 2 || tag.len() > 4096 || !tag.starts_with("\"") || !tag.ends_with("\"") { return false }
+    for i in 1..tag.len()-1 {
+        let b = tag.byte(i)
+        if b < 33 || b == 34 || b == 127 { return false }
+    }
+    true
+}
+
+// RFC 9110 sections 8.8.2 and 13.1.5. Never send a weak tag in If-Range,
+// and never downgrade an unreadable/oversized ETag to Last-Modified.
 priv fn validator(r: u64) -> str needs { Http } {
-    let tag = header(r, 54)
-    if tag.starts_with("\"") && tag.ends_with("\"") && tag.len() >= 2 { return tag }
-    if !tag.is_empty() { return "" }
+    match query_header(r, 54) {
+        .Value(tag) => {
+            if strong_tag(tag) { return tag }
+            return ""
+        }
+        .Oversized => return ""
+        .Missing => {}
+    }
     let stamp = header(r, 11)
     let modified = timestamp(stamp)
     if modified > 0 && timestamp(header(r, 9)) >= modified + 60 { return stamp }
@@ -78,17 +175,46 @@ priv fn request(conn: u64, ep: Endpoint, extra: str) -> u64 needs { Http } {
 }
 
 priv fn plain(r: u64) -> bool needs { Http } {
-    let enc = std.text.ascii_lower_str(header(r, 29))
-    enc.is_empty() || enc == "identity"
+    match query_header(r, 29) {
+        .Missing => true
+        .Oversized => false
+        .Value(raw) => {
+            raw.is_empty() || std.text.eq_ignore_ascii_case(raw, "identity")
+        }
+    }
 }
 
-priv fn probe_size(range: str, requested: u64) -> u64 {
-    let fields = range.split("/")
-    if fields.len() != 2 { return 0 }
+priv fn digits_only(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+// The requested end is exclusive. A shorter reply is valid only at the
+// current end of the representation, which may differ from a saved size.
+// Accept RFC 9110 case-insensitive "bytes" and legal leading-zero digits.
+priv fn range_size(range: str, start: u64, end: u64) -> u64 {
+    let trimmed = range.trim()
+    if trimmed.len() < 11 || !trimmed.is_char_boundary(6) ||
+        !std.text.eq_ignore_ascii_case(trimmed[0..6], "bytes ") { return 0 }
+    let spec = trimmed[6..trimmed.len()].clone()
+    let fields = spec.split("/")
+    if fields.len() != 2 || !digits_only(fields[1]) { return 0 }
     let n = std.num.parse_u64(fields[1]) ?? 0
-    if n == 0 || n > 0x7FFFFFFFFFFFFFFF { return 0 }
-    let last = std.num.min(n, requested) - 1
-    if fields[0] == "bytes 0-$last" { n } else { 0 }
+    if n <= start || end <= start || n > 0x7FFFFFFFFFFFFFFF { return 0 }
+    let bounds = fields[0].split("-")
+    if bounds.len() != 2 || !digits_only(bounds[0]) || !digits_only(bounds[1]) { return 0 }
+    let first = std.num.parse_u64(bounds[0]) ?? std.u64.MAX
+    let last = std.num.parse_u64(bounds[1]) ?? std.u64.MAX
+    let expected_last = std.num.min(n, end) - 1
+    if first == start && last == expected_last { n } else { 0 }
+}
+
+priv fn range_matches(range: str, start: u64, end: u64, total: u64) -> bool {
+    start < end && end <= total && range_size(range, start, end) == total
 }
 
 priv fn http_error(code: u64) -> str {

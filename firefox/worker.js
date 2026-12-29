@@ -60,27 +60,31 @@ async function readIcon(page, signal) {
   } finally { bitmap.close(); }
 }
 
-async function addIcon(message, referrer) {
-  const controller = new AbortController();
-  let timer;
-  try {
-    const page = direct(referrer) ? referrer : new URL(message.url).origin + '/';
-    const favicon = await Promise.race([
-      readIcon(page, controller.signal),
-      new Promise(resolve => { timer = setTimeout(resolve, 100); })
-    ]);
-    if (favicon) message.favicon = favicon;
-  } catch {
-    // A missing icon must never prevent a download.
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
+function iconPage(url, referrer) {
+  return direct(referrer) ? referrer : new URL(url).origin + '/';
 }
 
-async function send(url, name, size, referrer) {
+function startIcon(url, referrer) {
+  if (firefox) return;
+  const page = iconPage(url, referrer);
+  const controller = new AbortController();
+  let timer;
+  const abort = () => {
+    if (controller.signal.aborted) return;
+    clearTimeout(timer);
+    controller.abort();
+  };
+  // The budget starts at lookup, including time spent pausing the download.
+  const result = Promise.race([
+    readIcon(page, controller.signal),
+    new Promise(resolve => { timer = setTimeout(resolve, 100); })
+  ]).catch(() => undefined).finally(abort);
+  return { page, result, abort };
+}
+
+async function send(url, name, size, favicon) {
   const message = { op: 'download', url, name, size };
-  if (!firefox) await addIcon(message, referrer);
+  if (favicon) message.favicon = favicon;
   const answer = await api.runtime.sendNativeMessage(HOST, message);
   return answer?.accepted === true;
 }
@@ -89,7 +93,7 @@ function eligible(item, prefs) {
   if (!prefs.enabled || item.incognito || item.byExtensionId ||
       (item.danger !== 'safe' && !(firefox && item.danger === undefined))) return false;
   const mime = item.mime || '';
-  if (/^application\/(?:dash\+xml|(?:vnd\.apple\.|x-)?mpegurl)\b/i.test(mime)) return false;
+  if (/^(?:application\/dash\+xml|(?:application|audio)\/(?:vnd\.apple\.|x-)?mpegurl)\b/i.test(mime)) return false;
   if (!prefs.videoEnabled && /^video\//i.test(mime)) return false;
 
   const skipFile = path => UNSUPPORTED.test(path) || (!prefs.videoEnabled && VIDEO.test(path)) ||
@@ -113,15 +117,23 @@ async function handoff(item) {
   // Firefox pauses by interrupting the transfer. Without partial data it may
   // be impossible to resume, so let very small or slow-starting files finish.
   if (firefox && item.bytesReceived === 0) {
-    let current = item;
-    for (let i = 0; i < 20 && !current.bytesReceived; i++) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      [current] = await api.downloads.search({ id });
+    const deadline = performance.now() + 1000;
+    let delay = 10;
+    for (;;) {
+      const [current] = await api.downloads.search({ id });
       if (!current || current.state !== 'in_progress' || current.paused) return;
+      if (current.bytesReceived) {
+        if (!eligible(current, prefs)) return;
+        break;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return;
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)));
+      delay = Math.min(delay * 2, 80);
     }
-    if (!current.bytesReceived || !eligible(current, prefs)) return;
   }
 
+  const icon = startIcon(item.finalUrl || item.url, item.referrer);
   let paused = false;
   try {
     await api.downloads.pause(id);
@@ -134,12 +146,24 @@ async function handoff(item) {
     // Chromium can report a temporary UUID before assigning a filename.
     if (/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(name)) name = '';
     const size = Math.max(0, current.totalBytes || 0);
-    const accepted = await send(current.finalUrl || current.url, name, size, current.referrer || item.referrer);
+    const url = current.finalUrl || current.url;
+    let favicon;
+    if (icon) {
+      if (icon.page === iconPage(url, current.referrer || item.referrer)) favicon = await icon.result;
+      else icon.abort();
+    }
+    // A user can disable capture or add exceptions while the handoff is pending.
+    if (!eligible(current, await api.storage.local.get(defaults))) return;
+    const accepted = await send(url, name, size, favicon);
     if (!accepted) throw new Error('Unavailable direct link');
     // The desktop has persisted the job. Never resume a second copy now.
     paused = false;
     try {
       await api.downloads.cancel(id);
+      if (!firefox) {
+        const [after] = await api.downloads.search({ id });
+        if (after?.state === 'complete') return status('duplicate', false);
+      }
     } catch {
       return status('duplicate', false);
     }
@@ -147,6 +171,7 @@ async function handoff(item) {
   } catch {
     if (paused) await status('kept', false);
   } finally {
+    icon?.abort();
     if (paused) {
       try { await api.downloads.resume(id); }
       catch { await status('resumeFailed', false); }
@@ -186,6 +211,7 @@ menus.onClicked.addListener(async (info, tab) => {
   if (video && !(await api.storage.local.get({ videoEnabled: false })).videoEnabled) return;
   const url = video ? info.srcUrl : info.linkUrl;
   if (!direct(url)) return status('directOnly', false);
-  const ok = await send(url, '', 0, info.pageUrl).catch(() => false);
+  const favicon = await startIcon(url, info.pageUrl)?.result;
+  const ok = await send(url, '', 0, favicon).catch(() => false);
   await status(ok ? 'sent' : 'sendFailed', ok);
 });

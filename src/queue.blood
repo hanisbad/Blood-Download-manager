@@ -11,11 +11,14 @@ priv struct App {
     closing: bool = false
     collecting: bool = false
     save_failed: bool = false
+    load_failed: bool = false
 }
 
-priv fn load_library(path: str, folder: str) -> Library needs { std.sys.Fs } {
-    let lib = std.json.decode<Library>(read_text(path)) ?? Library { folder: folder.clone() }
+priv fn normalize_library(mut lib: Library) {
+    lib.folder = lib.folder.replace("/","\\")
     for job in mut lib.jobs {
+        if job.folder.contains("/") { job.folder = job.folder.replace("/","\\") }
+        if job.total == std.u64.MAX { job.total = 0 }
         job.peers = 0
         job.upload = 0
         if job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" {
@@ -27,7 +30,29 @@ priv fn load_library(path: str, folder: str) -> Library needs { std.sys.Fs } {
         0 | 250 | 500 | 1000 | 2000 | 5000 | 10000 | 25000 | 50000 => {}
         _ => lib.speed_kb = 0
     }
-    lib
+}
+
+priv fn load_library_checked(path: str, folder: str) -> (Library, bool) needs { Disk, std.sys.Fs } {
+    let lib = Library { folder: folder.clone() }
+    let failed = false
+    match read_text_checked(path, 33554432) {
+        .Missing => {}
+        .Failed => failed = true
+        .Ok(text) => {
+            if !text.trim().is_empty() {
+                match try std.json.decode<Library>(text) {
+                    .Ok(decoded) => lib = move decoded
+                    .Err(_) => failed = true
+                }
+            }
+        }
+    }
+    normalize_library(mut lib)
+    (lib, failed)
+}
+
+priv fn load_library(path: str, folder: str) -> Library needs { Disk, std.sys.Fs } {
+    load_library_checked(path, folder).0
 }
 
 // Setup issues a new stamp only for an explicit layout choice. A subsequent
@@ -56,6 +81,10 @@ priv fn apply_installed_theme(mut lib: Library, installed: str) {
 }
 
 priv fn persist(mut a: App) needs { std.sys.Fs } {
+    if a.load_failed {
+        a.save_failed = true
+        return
+    }
     a.save_failed = !save_text(a.file, std.json.encode(a.lib))
 }
 
@@ -104,7 +133,7 @@ priv fn enqueue(mut a: App, url: str, suggested: str) -> bool needs { Disk } {
 
 priv fn enqueue_link(mut a: App, url: str, suggested: str, mut names: Reservations) -> bool needs { Disk } {
     let .Some(ep) = endpoint(url) else { return false }
-    let original = if suggested.is_empty() { suggested_name(ep.path) } else { suggested_name(suggested) }
+    let original = if suggested.is_empty() { suggested_name(ep.path) } else { sanitize_name(suggested) }
     enqueue_source(mut a,url,original,"",0,mut names)
 }
 
@@ -125,7 +154,7 @@ priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u
 // Already accepted tickets keep their own names when the folder is shared.
 priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
     let d = save_dialog(a.view.w)
-    let raw = caption(Win.ctrl(d,190)).trim()
+    let raw = caption(Win.ctrl(d,190)).trim().replace("/","\\")
     let requested = destination_name(raw)
     let folder = destination_folder(raw,requested,a.lib.folder)
     let remember = Win.send(Win.ctrl(d,192),0xf0,0,0) == 1
@@ -409,11 +438,69 @@ priv struct Work { job: Job, origin: str, limit: u64, meter: Meter }
 priv struct Report { id: u64, result: Outcome, elapsed: u64 }
 
 priv struct Live {
+    started: u64 = 0
     last_tick: u64 = 0
     last_bytes: u64 = 0
     speed: u64 = 0
     sampled: bool = false
     phase: str = ""
+}
+
+// Work-conserving redistribution (Matrix #45 / Idea L): when a slow, checking
+// or retrying job uses <80% of its share, lend unused capacity to cap-limited
+// siblings while retaining a 25% headroom cushion so recovery stays instant.
+priv fn rebalance_limit(a: App, m: Vec<std.sync.Shared<Work>>, now: u64) {
+    let count = m.len_linear()
+    if a.lib.speed_kb == 0 || count <= 1 { return }
+    let total_cap = a.lib.speed_kb * 1000
+    let equal = std.num.max(1u64, total_cap / count)
+    let floor = std.num.max(1u64, equal / 4)
+    let fixed = Vec.filled<u64>(count, 0)
+    let used_fixed: u64 = 0
+    let fast: u64 = 0
+    for k in 0..count {
+        let id = m.view_linear()[k].with { task => task.job.id }
+        let busy_off_net = m.view_linear()[k].with { task =>
+            task.meter.checking.load(.Acquire) || task.meter.retry_seconds.load(.Acquire) > 0
+        }
+        if busy_off_net {
+            fixed[k] = floor
+            used_fixed += floor
+            continue
+        }
+        let cur = m.view_linear()[k].with { task => task.meter.limit_bps.load(.Acquire) }
+        let basis = if cur == 0 { equal } else { cur }
+        let slow_alloc: u64 = 0
+        if a.view.live.get_view(id) is .Some(live) {
+            if live.sampled && now >= live.started + 600 && live.speed < basis * 80 / 100 {
+                slow_alloc = std.num.min(equal, std.num.max(floor, live.speed * 125 / 100))
+            }
+        }
+        if slow_alloc > 0 {
+            fixed[k] = slow_alloc
+            used_fixed += slow_alloc
+        } else {
+            fast += 1
+        }
+    }
+    if fast == 0 {
+        for k in 0..count {
+            m.view_linear()[k].with { task => task.meter.limit_bps.store(equal, .Release) }
+        }
+        return
+    }
+    let surplus = if total_cap > used_fixed { total_cap - used_fixed } else { fast }
+    let fast_rate = std.num.max(1u64, surplus / fast)
+    for k in 0..count {
+        let target = if fixed[k] > 0 { fixed[k] } else { fast_rate }
+        m.view_linear()[k].with { task =>
+            let cur = task.meter.limit_bps.load(.Acquire)
+            let diff = if target > cur { target - cur } else { cur - target }
+            if cur == 0 || diff * 20 >= cur {
+                task.meter.limit_bps.store(target, .Release)
+            }
+        }
+    }
 }
 
 priv fn share_limit(m: Vec<std.sync.Shared<Work>>, kb: u64) {
@@ -437,10 +524,11 @@ priv fn schedule(mut a: App, mut m: Vec<std.sync.Shared<Work>>, work: std.sync.C
     needs { Native, Win } {
     if a.closing { return }
     let previous = m.len_linear()
+    let now = Native.ticks()
     for job in mut a.lib.jobs {
         if job.state != "Queued" { continue }
         job.state = "Downloading"
-        a.view.live.insert(job.id,Live { last_tick: Native.ticks() })
+        a.view.live.insert(job.id,Live { started: now, last_tick: now })
         let origin = if endpoint(job.url) is .Some(ep) { origin_key(ep) } else { "" }
         m.push_linear(std.sync.Shared.new(Work { job: job.clone(), origin, limit: a.lib.limit, meter: new_meter() }))
     }
@@ -549,6 +637,11 @@ priv fn refresh(mut a: App, m: Vec<std.sync.Shared<Work>>) needs { Win, Gdi } {
     courier_state(mut a.view, pose, level, liquid_enabled(a.view.w, a.lib))
 }
 
+// A complete checkpoint can finish without opening a download lane.
+priv fn progress_ready(meter: Meter) -> bool {
+    meter.lanes.load(.Acquire) > 0 || meter.checking.load(.Acquire) || meter.reused.load(.Acquire) > 0
+}
+
 priv fn sample(mut job: Job, mut live: Live, meter: Meter, now: u64, w: u64) needs { Win } {
     let done = meter.done.load(.Acquire)
     let prior = std.num.max(live.last_bytes, meter.reused.load(.Acquire))
@@ -560,7 +653,7 @@ priv fn sample(mut job: Job, mut live: Live, meter: Meter, now: u64, w: u64) nee
         live.last_tick = now
     }
     live.phase = transfer_phase(w,meter)
-    if meter.lanes.load(.Acquire) > 0 {
+    if progress_ready(meter) {
         job.done = done
         job.total = meter.total.load(.Acquire)
         job.peers = meter.peers.load(.Acquire)
@@ -573,7 +666,7 @@ priv fn finish(mut a: App, i: u64, report: Report, meter: Meter) needs { Win, Di
         remove(mut a.lib,i)
         return
     }
-    if meter.lanes.load(.Acquire) > 0 {
+    if progress_ready(meter) {
         if meter.reused.load(.Acquire) == 0 { a.lib.jobs[i].elapsed_ms = 0 }
         a.lib.jobs[i].elapsed_ms += report.elapsed
     }
@@ -635,6 +728,7 @@ priv fn tick(mut a: App, mut m: Vec<std.sync.Shared<Work>>, results: std.sync.Ch
         }
     }
     if reports.is_empty() {
+        rebalance_limit(a, m, now)
         update_summary(mut a.view)
         return false
     }

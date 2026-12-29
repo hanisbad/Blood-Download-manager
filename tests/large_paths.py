@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from large_compare import Origin, LargeFile, digest_for, MIB
+from large_compare import Origin, LargeFile, digest_for, pattern_bytes, MIB
 from windows import (choose, click, close, command, ctrl, enter, launch, row,
                      u, wait, window)
 
@@ -17,6 +17,8 @@ from windows import (choose, click, close, command, ctrl, enter, launch, row,
 class Observed(LargeFile):
     def do_GET(self):
         self.server.ranges.append((self.headers.get("Range"),self.headers.get("If-Range")))
+        if self.server.header_delay:
+            time.sleep(self.server.header_delay)
         if self.server.plain:
             del self.headers["Range"]
         super().do_GET()
@@ -24,12 +26,15 @@ class Observed(LargeFile):
     def send_header(self, key, value):
         if key == "ETag" and not self.server.tagged:
             return
+        if key == "Content-Range" and self.server.bad_range:
+            value = f"bytes 0-0/{self.server.size}"
         super().send_header(key, value)
 
 
 def source(size, cap=0):
     s = Origin(size,cap=cap)
-    s.ranges, s.plain, s.tagged = [], False, True
+    s.ranges, s.plain, s.tagged, s.bad_range = [], False, True, False
+    s.header_delay = 0
     s.RequestHandlerClass = Observed
     return s
 
@@ -37,6 +42,64 @@ def source(size, cap=0):
 def sha(p):
     with p.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def checkpoints(exe, cases=("padded", "too-long", "changed", "wrong-tag", "grown",
+                            "shrunk", "size-conflict", "bad-206", "bad-206-new-tag", "complete")):
+    """Exercise final sector recovery and unsafe attempts to reuse a prefix."""
+    size, prefix = 32*MIB + 79, 8*MIB
+    rounded = (size + 4095) // 4096 * 4096
+    digest = digest_for(size)
+    for case in cases:
+        remote_size = {"grown": size+8*MIB, "shrunk": size-16*MIB, "size-conflict": size+8*MIB}.get(case, size)
+        written = size if case == "complete" else prefix
+        with tempfile.TemporaryDirectory() as tmp, source(remote_size) as server:
+            root = Path(tmp)
+            server.plain = case == "changed"
+            server.bad_range = case in ("bad-206", "bad-206-new-tag")
+            if case == "complete":
+                server.header_delay = 0.05  # Make elapsed time observable even without body reads.
+            changed = case in ("changed", "wrong-tag", "grown", "shrunk", "bad-206-new-tag")
+            tag = '"previous"' if changed else '"large-pattern-v1"'
+            job = dict(id=91, name="saved.bin", url=server.url, folder=tmp, state="Paused",
+                       done=0, total=0, elapsed_ms=400)
+            (root/"queue.json").write_text(json.dumps(dict(folder=tmp, chosen=True, classic=True,
+                                                           limit=1, jobs=[job])))
+            (root/".blooddm-91.part.json").write_text(json.dumps(dict(id=91, tag=tag, size=size,
+                                                                     aligned=True, written=[written])))
+            with (root/".blooddm-91.part").open("wb") as file:
+                # Deliberately wrong data must be discarded when reuse is unsafe.
+                file.write(pattern_bytes(0,written) if case in ("padded", "complete") else bytes(written))
+                file.truncate({"too-long": rounded+4096, "padded": rounded}.get(case, size))
+            proc = launch(exe, root)
+            try:
+                wait(lambda: "Paused" in row())
+                command(311)
+                wait(lambda: "Finished" in row() or "Failed" in row(), 15)
+                if case in ("too-long", "complete"):
+                    assert server.ranges[0] == ("bytes=0-0", None), server.ranges
+                else:
+                    assert server.ranges[0] == (f"bytes={prefix}-{size-1}",tag), server.ranges
+                if server.bad_range or case == "size-conflict":
+                    assert "Failed" in row() and not (root/"saved.bin").exists()
+                    print("PASS", case, "rejected a mismatched 206 without publishing", flush=True)
+                    continue
+                assert "Finished" in row(), row()
+                assert sha(root/"saved.bin") == (digest if remote_size == size else digest_for(remote_size))
+                if case == "padded":
+                    assert len(server.ranges) == 1 and server.bytes_sent == size-prefix, server.ranges
+                if case == "changed":
+                    assert len(server.ranges) == 1 and server.bytes_sent == size
+                if case in ("wrong-tag", "grown", "shrunk"):
+                    assert server.ranges[1] == ("bytes=0-0", None), server.ranges
+                if case == "complete":
+                    assert len(server.ranges) == 1, server.ranges
+                    saved = json.loads((root/"queue.json").read_text("utf8"))["jobs"][0]
+                    assert saved["done"] == saved["total"] == size and saved["elapsed_ms"] > 400, saved
+                assert not list(root.glob(".blooddm-*"))
+                print("PASS", case, "verified start, resume and SHA-256", flush=True)
+            finally:
+                close(proc)
 
 
 def active():
@@ -91,11 +154,12 @@ def desktop(exe):
             click(304)
             wait(lambda: "Finished" in row() or "Failed" in row(),25)
             assert "Finished" in row(), row()
-            assert server.ranges[0][0] == "bytes=0-0"
+            assert server.ranges and server.ranges[0][0] != "bytes=0-0"
             wanted = []
-            for value,validator in server.ranges[1:]:
+            for value,validator in server.ranges:
                 assert validator == j["tag"]
                 m = re.fullmatch(r"bytes=(\d+)-(\d+)",value)
+                assert m, value
                 wanted.append((int(m[1]),int(m[2])+1))
             n = len(j["written"])
             boundaries = [((size//n)*i+min(size%n,i))//4096*4096 for i in range(n)] + [size]
@@ -167,4 +231,5 @@ if __name__ == "__main__":
     if "--desktop" not in sys.argv:
         cli(exe)
     if "--cli" not in sys.argv:
+        checkpoints(exe)
         desktop(exe)
