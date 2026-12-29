@@ -21,11 +21,11 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | 15. TLS session resumption | Platform-dependent | WinHTTP owns TLS reuse inside the session. It depends on the server and OS. |
 | 16. DNS caching | Platform-dependent | Name resolution remains inside WinHTTP. No custom cache is added. |
 | 17. IPv4/IPv6 racing | Platform-dependent | WinHTTP IPv6 fast fallback is enabled. The outcome depends on the host resolver. |
-| 18. Adaptive receive buffers | Implemented, measured | Per-slot buffers are bounded at 128, 256, or 512 KiB by file size and worker count. |
+| 18. Adaptive receive buffers | Implemented, measured | Buffered reads use up to 128, 256, or 512 KiB. Direct reads on a cold origin start at 64 KiB below 32 MiB and grow with measured throughput. |
 | 19. Bandwidth-delay-product tuning | Partial | Bounded flight-size helpers are present. Runtime BDP probing is not enabled. |
 | 20. Connection prewarming | Gated | Requests start after destination approval or explicit resume. |
-| 21. Asynchronous disk writes | Implemented | For eligible large files, a Windows completion port handles both network and disk events. Buffered writes use explicit offsets. |
-| 22. Double buffering | Partial | Small aligned buffers alternate while a write is outstanding. Large buffers wait for write completion before reuse. |
+| 21. Asynchronous disk writes | Implemented, measured | Known lengths of at least 16 MiB qualify for direct I/O when the speed limit is off. WinHTTP and the destination must support it. Buffered writes remain available for older checkpoints. |
+| 22. Double buffering | Partial | The 512 KiB buffers alternate while a write is outstanding. Each lane with a buffer of 1 MiB or more waits for write completion before reuse. |
 | 23. Smarter disk flushing | Implemented, measured | Journal and data flushes run on a two-second checkpoint and on pause, failure, and close. |
 | 24. Write coalescing | Implemented, measured | Network callbacks write bounded contiguous blocks at their final offsets. |
 | 25. Memory buffer pooling | Implemented, measured | The slot pool is allocated once per transfer and bounded by 32 slots. |
@@ -33,7 +33,7 @@ This matrix records the 45-item optimization brief and the related algorithm ide
 | 27. Reduced memory copying | Partial | Buffers are reused and ranges write directly to their final offsets. WinHTTP still owns one copy. |
 | 28. Storage-aware scheduling | Gated | The queue does not yet classify local storage devices. |
 | 29. Disk backpressure | Implemented, measured | Each slot waits for its prior write before submitting another. |
-| 30. Parallel integrity verification | Partial, measured | Optional CLI SHA-256 validation uses Windows CNG with bounded reads. It runs after transfer, not in parallel. |
+| 30. Parallel integrity verification | Implemented, measured | When a SHA-256 digest is available, direct transfers hash the contiguous prefix of completed writes in the background. Final verification falls back to a full read if needed. |
 | 31. HTTP 429/rate-limit handling | Implemented, measured | 429 and 503 use `Retry-After` plus bounded exponential delay. `tests/retry.py` passes. |
 | 32. Preserve validated ranges | Implemented, measured | A strong ETag allows the first missing range to validate a resume. An aligned journal can recover a final write padded to the next 4 KiB boundary. Tests cover extra sectors, changed content and invalid responses. |
 | 33. Adaptive timeouts | Partial | WinHTTP timeouts are bounded and consistent. They are not yet learned per origin. |

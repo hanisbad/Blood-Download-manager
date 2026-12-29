@@ -32,7 +32,9 @@ priv fn direct_capacity(size: u64, index: u64) -> u64 {
 
 priv fn prepare_direct(mut io: Direct, capacity: u64) -> bool needs { Disk } {
     if io.base_address != 0 { return true }
-    io.dual = capacity <= 1048576
+    // A second 1 MiB buffer per primary lane costs 8 MiB at startup
+    // without improving throughput on mid-sized transfers.
+    io.dual = capacity < 1048576
     io.base_address = Disk.pages(0,(if io.dual { capacity*2 } else { capacity })+4096,0x3000,4)
     io.capacity = capacity
     io.base_address != 0

@@ -288,7 +288,7 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
         p - p % 4096
     } else { 0u64 }
     let feed = new_hash_feed(init_prefix)
-    let wake = if src.direct && !proof.sha256.is_empty() && src.size >= 33554432 { Disk.new_event(0, 0, 0, 0) } else { 0u64 }
+    let wake = if src.direct && !proof.sha256.is_empty() { Disk.new_event(0, 0, 0, 0) } else { 0u64 }
     defer if wake != 0 { Disk.close(wake) }
     let verdict = Outcome.Complete
     if wake != 0 {
@@ -339,8 +339,12 @@ priv fn stream(mut wire: Wire, file: u64, job: Job, m: Meter, end: u64) -> Outco
     receive(mut wire, file, end, m)
 }
 
+priv fn direct_candidate(size: u64, limit_bps: u64) -> bool {
+    size != std.u64.MAX && size >= 16777216 && limit_bps == 0
+}
+
 priv fn direct_possible(n: u64, m: Meter) -> bool needs { Events } {
-    n != std.u64.MAX && n >= 33554432 && m.limit_bps.load(.Acquire) == 0 &&
+    direct_candidate(n,m.limit_bps.load(.Acquire)) &&
         Events.symbol(Events.module(wide("winhttp.dll")), c"WinHttpReadDataEx") != 0
 }
 

@@ -391,11 +391,13 @@ priv fn pump(mut wire: Wire, src: Source, m: Meter, width: u64, mut j: Journal,
     let receive_size = if src.direct {
         if width == 1 { 8388608u64 } else { direct_capacity(src.size, 0) }
     } else { buffer_size(src.size, width) }
+    // Keep the 64 KiB cold start on shorter transfers so slower lanes
+    // report progress before the first concurrency decision.
+    let block = if src.direct && src.size >= 33554432 && src.setup_ms < 120 { std.num.min(262144u64,receive_size) }
+        else { std.num.min(receive_size, src.block_hint) }
     // Keep slot addresses stable. Allocate the receive buffer only when
     // its worker actually gets a range, and reuse it until the last close.
     for i in 0..width {
-        let block = if src.direct && src.setup_ms < 120 { std.num.min(262144u64,receive_size) }
-            else { std.num.min(receive_size, src.block_hint) }
         slots.push(Slot { key: i, blocks, block, buf: [] })
     }
     let wake: u64 = 0

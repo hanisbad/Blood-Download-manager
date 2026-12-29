@@ -250,6 +250,17 @@ test "deferred reads share one clock and a changed limit drops old debt" {
     assert reserve_time(mut clock,0,12500,1000000000) == 1000000000
 }
 
+test "direct writes start at 16 MiB for known lengths without a speed limit" {
+    assert !direct_candidate(16777215,0)
+    assert direct_candidate(16777216,0)
+    assert direct_candidate(25166141,0)
+    assert !direct_candidate(25166141,250000)
+    assert !direct_candidate(std.u64.MAX,0)
+    assert direct_capacity(25166141,0) == 1048576
+    assert direct_capacity(25166141,8) == 524288
+    assert direct_capacity(33554432,0) == 4194304
+}
+
 test "finer sections preserve large buffers and keep fast tails together" {
     assert direct_capacity(134217728,0) == 4194304
     assert direct_capacity(268435456,0) == 8388608
