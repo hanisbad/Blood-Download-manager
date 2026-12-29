@@ -303,7 +303,9 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     let path = local_path(root, "queue.json")
     let folder = if !profile.is_empty() { local_path(profile, "Downloads") } else if exists(path) { "" } else { downloads() }
     let _ = std.sys.Fs.make_dir_all(root) ?? ()
-    let lib = load_library(path, folder)
+    let loaded = load_library_checked(path, folder)
+    let lib = loaded.0
+    let load_failed = loaded.1
     apply_installed_layout(mut lib, installed_file("layout.txt"))
     apply_installed_theme(mut lib, installed_file("theme.txt"))
     if lib.folder.is_empty() { lib.folder = downloads() }
@@ -317,7 +319,7 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     Win.set_dpi(fit_dpi(Win.window_dpi(w),area))
     set_language(w,initial_language(root))
     let view = create_view(w, compact, lib)
-    let a = App { lib, root, file: path, view }
+    let a = App { lib, root, file: path, view, save_failed: load_failed, load_failed }
     let m = Vec.new_linear<std.sync.Shared<Work>>()
     layout(a.view)
     refresh(mut a, m)

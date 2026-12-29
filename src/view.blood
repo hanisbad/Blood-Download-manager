@@ -291,7 +291,7 @@ priv fn line(job: Job, rate: u64) -> str {
         if rate > 0 {
             speed = "${amount(rate)}/s"
             if job.total > job.done {
-                eta = remaining(1 + (job.total - job.done) / rate).replace(" left", "")
+                eta = remaining(eta_seconds(job.total - job.done, rate)).replace(" left", "")
             }
         }
     }

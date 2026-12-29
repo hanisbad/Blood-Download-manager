@@ -135,7 +135,12 @@ priv fn open_checkpoint(mut output: OutputFile, job: Job, tag: str, size: u64) n
 }
 
 priv fn ensure_output(mut output: OutputFile, path: str, direct: bool) -> bool needs { Disk } {
-    if output.file != 0 {
+    ensure_fresh_or_resume(mut output,path,direct,true)
+}
+
+priv fn ensure_fresh_or_resume(mut output: OutputFile, path: str, direct: bool, allow_existing: bool) -> bool needs { Disk } {
+    let reopen = output.file != 0
+    if reopen {
         if !output.direct || direct { return true }
         Disk.close(output.file)
         output.file = 0
@@ -151,7 +156,10 @@ priv fn ensure_output(mut output: OutputFile, path: str, direct: bool) -> bool n
             return true
         }
     }
-    let file = Disk.open(wide(path),0xc0000000,0,0,4,0x00200080,0)
+    // Switching an owned direct handle to buffered I/O reopens its file.
+    // A failed fresh direct creation must still use CREATE_NEW here.
+    let how: u32 = if allow_existing { 4 } else if reopen { 3 } else { 1 }
+    let file = Disk.open(wide(path),0xc0000000,0,0,how,0x00200080,0)
     if file == std.u64.MAX { return false }
     output.file = file
     true

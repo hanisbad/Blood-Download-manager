@@ -127,6 +127,58 @@ priv fn claim_span(mut plan: Ranges, key: u64) -> bool {
     true
 }
 
+// Split the longest predicted tail. Equal finish times put the new lane's
+// share at rn*(bytes-ro*setup)/(ro+rn). Evaluate both adjacent boundaries
+// because an aligned head may already be partly written. Estimates never
+// determine file offsets: only whole, untouched journal entries move.
+priv fn claim_weighted(mut plan: Ranges, key: u64, rates: Vec<u64>, setup: u64, j: Journal) -> bool {
+    if !plan.pending.is_empty() || !plan.split_live || rates[key] == 0 {
+        return claim_span(mut plan,key)
+    }
+    let rn = rates[key]
+    let owner = key
+    let middle: u64 = 0
+    let longest: u64 = 0
+    let floor = std.num.max(1u64,plan.split_floor)
+    for i in 0..plan.live.len() {
+        let span = plan.live[i]
+        if i == key || span.end <= span.head+floor { continue }
+        let ro = if rates[i] == 0 { rn } else { rates[i] }
+        let start = span_start(j,span)
+        let end = span_end(j,span)
+        let bytes = end-start
+        let solo = bytes/ro
+        if solo <= setup || solo <= longest { continue }
+        // Divide first to avoid multiplying a potentially huge file by a rate.
+        // Rates are bounded by one receive buffer per millisecond.
+        let available = bytes-ro*setup
+        let sum = ro+rn
+        let steal = available/sum*rn + (available%sum)*rn/sum
+        let low = span.head+floor
+        let high = span.end-1
+        while low < high {
+            let mid = (low+high)/2
+            if aligned_at(j.size,j.written.len(),mid,j.aligned) < end-steal { low = mid+1 }
+            else { high = mid }
+        }
+        let best = solo
+        for cut in std.num.max(span.head+floor,low-1)..low+1 {
+            let at = aligned_at(j.size,j.written.len(),cut,j.aligned)
+            let finish = std.num.max((at-start)/ro,setup+(end-at)/rn)
+            if finish >= best { continue }
+            best = finish
+            owner = i
+            middle = cut
+            longest = solo
+        }
+    }
+    if owner == key { return false }
+    let end = plan.live[owner].end
+    plan.live[owner].end = middle
+    plan.live[key] = Span { head: middle, end }
+    true
+}
+
 priv fn spare_work(plan: Ranges) -> bool {
     if !plan.pending.is_empty() { return true }
     if !plan.split_live { return false }

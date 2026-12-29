@@ -75,6 +75,7 @@ priv struct Journal {
     aligned: bool = false
     id: u64
     tag: str
+    sha256: str = ""
     size: u64
     written: Vec<u64>
 }
@@ -91,7 +92,9 @@ priv struct PendingCheck {
 priv fn resume_check(mut output: OutputFile, job: Job, m: Meter, digest: str, expected: u64) -> bool
     needs { Disk, std.sys.Fs } {
     if output.file != 0 || !digest_text(digest) { return false }
-    let saved = try std.json.decode<PendingCheck>(read_text(journal_path(job)))
+    let text = read_text(journal_path(job))
+    if text.contains("\"written\"") { return false }
+    let saved = try std.json.decode<PendingCheck>(text)
     let .Ok(pending) = move saved else { return false }
     if pending.id != job.id || pending.digest != digest || pending.size == std.u64.MAX ||
         (expected != std.u64.MAX && pending.size != expected) { return false }
@@ -154,6 +157,8 @@ priv struct Source {
     file: u64
     ep: Endpoint
     tag: str
+    effective_url: str = ""
+    digest: str = ""
     size: u64
     count: u64
     identity: str
@@ -218,14 +223,17 @@ priv fn retry_wait(m: Meter, delay: u64) needs { Native } {
     }
 }
 
-priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u64) -> Outcome needs { Http, Disk, Native, std.sys.Fs, Events } {
-    let record = Journal { aligned: src.direct, id: job.id, tag: src.identity.clone(), size: src.size, written: Vec.filled<u64>(src.count, 0) }
+priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u64,
+    mut proof: Proof, mut out_embargo: u64) -> Outcome needs { Http, Disk, Native, std.sys.Fs, Events, std.tasks.Tasks } {
+    let record = Journal { aligned: src.direct, id: job.id, tag: src.identity.clone(),
+        sha256: src.digest.clone(), size: src.size, written: Vec.filled<u64>(src.count, 0) }
     let resume = false
     let actual = length(src.file)
     if actual == src.size || padded_tail(actual,src.size) {
         let saved = try std.json.decode<Journal>(read_text(src.path))
         if saved is .Ok(prior) {
-            if verified(prior, job.id, src.identity, src.size) &&
+            let digest_ok = prior.sha256.is_empty() || proof.sha256.is_empty() || prior.sha256 == proof.sha256
+            if digest_ok && verified(prior, job.id, src.identity, src.size) &&
                 (actual == src.size || resumable_direct(prior)) {
                 // Reuse the original boundaries even if the user changed the limit.
                 if src.direct && !resumable_direct(prior) { return .Storage }
@@ -233,8 +241,14 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
                     let trimmed = if src.direct { raw_size(src.file,src.size) } else { resize(src.file,src.size) }
                     if !trimmed { return .Storage }
                 }
+                // Keep previously negotiated SHA-256 protection if a resumed 206 omits Repr-Digest.
+                if proof.sha256.is_empty() && !prior.sha256.is_empty() && digest_text(prior.sha256) {
+                    proof.sha256 = prior.sha256.clone()
+                    src.digest = prior.sha256.clone()
+                }
                 src.count = prior.written.len()
                 record = move prior
+                if record.sha256.is_empty() && !src.digest.is_empty() { record.sha256 = src.digest.clone() }
                 resume = true
             }
         }
@@ -243,7 +257,7 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
         // The response starts at a saved offset. A missing or replaced
         // checkpoint must never turn that response into a fresh download.
         if wire.seed.end != 0 { return .Changed }
-        Disk.delete(wide(src.path))
+        if !remove_file(src.path) { return .Storage }
         if !src.direct && !resize(src.file, 0) { return .Storage }
         // Large ranges may start deep in the file. Reserve their logical
         // offsets without first allocating and zeroing gigabytes of holes.
@@ -269,8 +283,41 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
     m.total.store(src.size, .Relaxed)
     // The pump publishes the live handle count, not the configured ceiling.
     m.lanes.store(0, .Relaxed)
-    let verdict = pump(mut wire, src, m, width, mut record)
-    if src.direct && length(src.file) != src.size && !raw_size(src.file,src.size) { return .Storage }
+    let init_prefix = if src.direct {
+        let p = committed_prefix(record)
+        p - p % 4096
+    } else { 0u64 }
+    let feed = new_hash_feed(init_prefix)
+    let wake = if src.direct && !proof.sha256.is_empty() && src.size >= 33554432 { Disk.new_event(0, 0, 0, 0) } else { 0u64 }
+    defer if wake != 0 { Disk.close(wake) }
+    let verdict = Outcome.Complete
+    if wake != 0 {
+        let bg_digest = ""
+        let trim_ok = true
+        scope {
+            let bg = fork { hash_aligned_bg(src.file, feed, wake, m) }
+            verdict = pump(mut wire, src, m, width, mut record, mut out_embargo, feed, wake)
+            if verdict == .Complete && m.done.load(.Acquire) == src.size {
+                if length(src.file) != src.size && !raw_size(src.file, src.size) {
+                    trim_ok = false
+                    feed.abort.store(true, .Release)
+                } else {
+                    m.checking.store(true, .Release)
+                    feed.committed.store(src.size, .Release)
+                    feed.final_size.store(src.size, .Release)
+                }
+            } else {
+                feed.abort.store(true, .Release)
+            }
+            let _ = Disk.signal_event(wake)
+            bg_digest = std.tasks.Task.join_ok(move bg)
+        }
+        if !trim_ok { return .Storage }
+        if verdict == .Complete && !bg_digest.is_empty() { proof.actual = move bg_digest }
+    } else {
+        verdict = pump(mut wire, src, m, width, mut record, mut out_embargo, feed, 0)
+        if src.direct && length(src.file) != src.size && !raw_size(src.file,src.size) { return .Storage }
+    }
     if verdict == .Complete && m.done.load(.Acquire) != src.size { return .Network }
     if verdict != .Complete && !src.identity.is_empty() {
         if Disk.flush(src.file) == 0 || !save_text(src.path, std.json.encode(record)) { return .Storage }
@@ -280,7 +327,7 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
 
 priv fn stream(mut wire: Wire, file: u64, job: Job, m: Meter, end: u64) -> Outcome needs { Http, Disk, Native, Events } {
     if !plain(wire.initial) { return .Invalid }
-    Disk.delete(wide(journal_path(job)))
+    if !remove_file(journal_path(job)) { return .Storage }
     if !resize(file, 0) { return .Storage }
     for i in 0..8 { m.parts[i].store(0, .Relaxed) }
     m.total.store(if end == std.u64.MAX { 0 } else { end }, .Release)
@@ -299,16 +346,18 @@ priv fn direct_possible(n: u64, m: Meter) -> bool needs { Events } {
 
 // A complete 200 (or an unvalidated 206) is exactly one response. It can
 // still use aligned writes, but must never be restarted from a byte offset.
-priv fn one_response(mut wire: Wire, ep: Endpoint, job: Job, m: Meter, mut output: OutputFile, size: u64) -> Outcome
-    needs { Http, Disk, Native, Events, std.sys.Fs } {
+priv fn one_response(mut wire: Wire, ep: Endpoint, job: Job, m: Meter, mut output: OutputFile,
+    size: u64, mut proof: Proof, mut out_embargo: u64) -> Outcome
+    needs { Http, Disk, Native, Events, std.sys.Fs, std.tasks.Tasks } {
     if !plain(wire.initial) { return .Invalid }
     let path = staging(job)
     let direct = output.file == 0 && direct_possible(size,m)
     if !ensure_output(mut output,path,direct) { return .Storage }
     if !output.direct { return stream(mut wire,output.file,job,m,size) }
-    let src = Source { file: output.file, direct: true, ep: ep.clone(), tag: "", identity: "", size, count: 1,
+    let src = Source { file: output.file, direct: true, ep: ep.clone(), tag: "", identity: "",
+        digest: proof.sha256.clone(), size, count: 1,
         setup_ms: m.setup.load(.Acquire), initial_hint: 1, block_hint: 65536, path: journal_path(job) }
-    multipart(mut wire,mut src,job,m,1)
+    multipart(mut wire,mut src,job,m,1,mut proof,mut out_embargo)
 }
 
 priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFile, m: Meter, limit: u64, mut proof: Proof) -> Outcome
@@ -321,8 +370,12 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     if resume_probe && resume_check(mut output,job,m,proof.sha256,std.u64.MAX) { return .Complete }
     let conn = open_transport(mut t, ep)
     if conn == 0 { return .Network }
-    let history = t.origins[t.selected]
-    let width = std.num.min(limit, history.ceiling)
+    let history_ceiling = t.origins[t.selected].ceiling
+    let history_rtt = t.origins[t.selected].rtt
+    let history_lanes = t.origins[t.selected].lanes
+    let history_best = t.origins[t.selected].best
+    let history_visits = t.origins[t.selected].visits
+    let width = std.num.min(limit, history_ceiling)
     let port = Events.port(std.u64.MAX, 0, 0, 1)
     if port == 0 { return .Network }
     defer Disk.close(port)
@@ -331,7 +384,7 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     if resume_probe {
         let saved = try std.json.decode<Journal>(read_text(journal_path(job)))
         if saved is .Ok(j) {
-            wire.seed = first_missing(j,job.id,width,m.same_origin.load(.Acquire),history.rtt)
+            wire.seed = first_missing(j,job.id,width,m.same_origin.load(.Acquire),history_rtt)
             if wire.seed.end != 0 && !matches_partial(path,j) { wire.seed = ResumeRange {} }
         }
     }
@@ -339,12 +392,14 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     let probe = true
     let key = if proof.sha256.is_empty() { media_key(ep) } else { "" }
     let info = ""
-    for attempt in 0..4 {
-        if attempt > 0 {
-            wire.seed = ResumeRange {}
-            let _ = m.retries.fetch_add(1, .Relaxed)
-            retry_wait(m, 2u64 << attempt) }
+    let retries: u64 = 0
+    let transitions: u64 = 0
+    while retries < 4 && transitions < 4 {
+        let now = Native.ticks()
+        let embargo = t.origins[t.selected].not_before
+        if now < embargo && m.same_origin.load(.Acquire) > 1 { rest(m, embargo - now) }
         if m.stop.load(.Acquire) { return .Paused }
+        reset_remote_proof(mut proof)
         let seeded = wire.seed.end != 0
         let range = if seeded {
             let start = wire.seed.start
@@ -355,7 +410,7 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
         let sent = Native.ticks()
         let ready = false
         let header_ms: u64 = 0
-        if attempt == 0 && !key.is_empty() {
+        if retries == 0 && transitions == 0 && !key.is_empty() {
             scope {
                 let metadata = fork { media_info(key, m) }
                 ready = first_headers(mut wire, ep, range, m)
@@ -368,11 +423,18 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
         }
         defer close_initial(mut wire)
         if m.stop.load(.Acquire) { return .Paused }
-        if !ready { continue }
+        if !ready {
+            wire.seed = ResumeRange {}
+            retries += 1
+            if retries >= 4 { break }
+            let _ = m.retries.fetch_add(1, .Relaxed)
+            rest(m, retry_backoff_ms(retries - 1))
+            continue
+        }
         // Learn from this response alone. Feeding the historical maximum
         // back into the average would make one slow handshake stick forever.
         m.setup.store(header_ms,.Release)
-        let setup_ms = std.num.max(header_ms,history.rtt)
+        let setup_ms = std.num.max(header_ms,history_rtt)
         let r = wire.initial
         let code = status_code(r)
         let protocol = protocol_used(r)
@@ -383,9 +445,21 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, n) }
             if resume_probe && plain(r) && resume_check(mut output,job,m,proof.sha256,n) { return .Complete }
-            let result = one_response(mut wire,ep,job,m,mut output,n)
-            if result != .Network && !(result == .Storage && output.direct && attempt < 3) { return result }
+            let pump_embargo: u64 = 0
+            let result = one_response(mut wire,ep,job,m,mut output,n,mut proof,mut pump_embargo)
+            if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
+                direct_allowed = false
+                if !ensure_output(mut output,path,false) { return .Storage }
+                probe = false
+                transitions += 1
+                continue
+            }
+            if result != .Network { return result }
             probe = false
+            retries += 1
+            if retries >= 4 { break }
+            let _ = m.retries.fetch_add(1, .Relaxed)
+            rest(m, retry_backoff_ms(retries - 1))
             continue
         }
         if probe && code == 206 {
@@ -396,58 +470,91 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
             if size == 0 || !plain(r) || (n != std.u64.MAX && n != std.num.min(size,end)-start) {
                 if seeded { return .Changed }
                 probe = false
+                transitions += 1
                 continue
             }
             let tag = validator(r)
             if seeded {
                 // An origin ignoring If-Range can return a different length.
                 // Discard that response and probe again before reusing bytes.
-                if tag != wire.seed.tag { continue }
+                if tag != wire.seed.tag {
+                    wire.seed = ResumeRange {}
+                    transitions += 1
+                    continue
+                }
                 if size != wire.seed.size { return .Changed }
             }
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, size) }
             if resume_probe && resume_check(mut output,job,m,proof.sha256,size) { return .Complete }
             let identity = if !tag.is_empty() { tag.clone() } else if !proof.sha256.is_empty() { "sha256:${proof.sha256}" } else { "" }
+            let resolved = effective_url(r)
             if resume_probe && !seeded { close_initial(mut wire) }
             if identity.is_empty() || size <= 8192 {
                 // This response can finish as-is. Never stitch ranges without
                 // a validator or an independently checked whole-file digest.
                 if !resume_probe {
-                    let result = one_response(mut wire,ep,job,m,mut output,size)
-                    if result != .Network && !(result == .Storage && output.direct && attempt < 3) { return result }
+                    let pump_embargo: u64 = 0
+                    let result = one_response(mut wire,ep,job,m,mut output,size,mut proof,mut pump_embargo)
+                    if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
+                        direct_allowed = false
+                        if !ensure_output(mut output,path,false) { return .Storage }
+                        probe = false
+                        transitions += 1
+                        continue
+                    }
+                    if result != .Network { return result }
                 }
             } else {
-                let lanes = std.num.max(1u64, history.lanes)
-                let block = flight_bytes(history.best/lanes, history.rtt, 524288)
-                let hint = if history.visits >= 2 { std.num.min(4u64, lanes/2) } else { 0u64 }
+                let lanes = std.num.max(1u64, history_lanes)
+                let block = flight_bytes(history_best/lanes, history_rtt, 524288)
+                let hint = if history_visits >= 2 { std.num.min(4u64, lanes/2) } else { 0u64 }
                 let direct = direct_allowed && direct_possible(size,m)
                 if direct && resume_probe && output.file == 0 { open_checkpoint(mut output,job,identity,size) }
                 if !ensure_output(mut output,path,direct) { return .Storage }
-                let fine = fine_sections(size,history.best,setup_ms)
-                let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag, identity, size, setup_ms,
+                let fine = fine_sections(size,history_best,setup_ms)
+                let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag,
+                    effective_url: resolved, digest: proof.sha256.clone(), identity, size, setup_ms,
                     initial_hint: hint, block_hint: block, fine, count: chunks(size, width,fine), path: journal_path(job) }
-                let result = multipart(mut wire, mut src, job, m, width)
+                let pump_embargo: u64 = 0
+                let result = multipart(mut wire, mut src, job, m, width, mut proof, mut pump_embargo)
+                if pump_embargo != 0 {
+                    record_throttle(mut t.origins[t.selected], Native.ticks(), pump_embargo)
+                }
                 // Some network volumes and filter drivers accept the initial
                 // open but reject aligned I/O. Reuse only recorded completions
                 // after all disk requests have drained. Try buffered I/O once.
-                if result == .Storage && output.direct && attempt < 3 && !m.stop.load(.Acquire) {
+                if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
                     direct_allowed = false
+                    wire.seed = ResumeRange {}
                     if !ensure_output(mut output,path,false) { return .Storage }
                     resume_probe = exists(journal_path(job))
+                    transitions += 1
                     continue
                 }
                 if result != .Changed { return result }
             }
+            wire.seed = ResumeRange {}
             probe = false
+            transitions += 1
             continue
         }
-        if probe && (code == 400 || code == 416) { probe = false
-            continue }
+        if probe && (code == 400 || code == 416) {
+            wire.seed = ResumeRange {}
+            probe = false
+            transitions += 1
+            continue
+        }
         if code == 408 || code == 429 || code >= 500 {
-            if attempt == 3 { return .HttpStatus(code) }
-            if code == 429 || code == 503 { m.backoff.store(true, .Release) }
-            let delay = retry_delay(r, attempt)
+            let delay = retry_delay(r, retries)
+            if code == 429 || code == 503 {
+                m.backoff.store(true, .Release)
+                record_throttle(mut t.origins[t.selected], Native.ticks(), Native.ticks() + delay)
+            }
+            if retries >= 3 { return .HttpStatus(code) }
+            wire.seed = ResumeRange {}
+            retries += 1
+            let _ = m.retries.fetch_add(1, .Relaxed)
             close_initial(mut wire)
             rest(m, delay)
             continue
@@ -464,17 +571,24 @@ priv fn download(mut t: Transport, job: Job, m: Meter, limit: u64) -> Outcome ne
     let target = local_path(job.folder, job.name)
     if exists(target) { return .Storage }
     let output = OutputFile {}
-    let proof = Proof { sha256: std.text.ascii_lower_str(job.sha256) }
+    let expected_sha = std.text.ascii_lower_str(job.sha256)
+    let proof = Proof { sha256: expected_sha.clone(), pinned: !expected_sha.is_empty() }
     let start = Native.ticks()
     choose_origin(mut t, ep, start)
     let result = transfer(mut t, ep, job, mut output, m, limit, mut proof)
     let file = output.file
-    if file == 0 { return if result == .Complete { .Storage } else { result } }
+    if file == 0 {
+        if m.backoff.load(.Acquire) {
+            learn_origin(mut t.origins[t.selected], Native.ticks(), 0, m, false)
+        }
+        return if result == .Complete { .Storage } else { result }
+    }
     let finishing = std.perf.now_ns()
     let finished = Native.ticks()
     if result == .Complete && !proof.sha256.is_empty() {
         m.checking.store(true, .Release)
-        let actual = if output.direct { hash_aligned(file,m.done.load(.Acquire),m) }
+        let actual = if !proof.actual.is_empty() { proof.actual.clone() }
+            else if output.direct { hash_aligned(file,m.done.load(.Acquire),m) }
             else { hash_region(file,0,m.done.load(.Acquire),m) }
         if m.stop.load(.Acquire) {
             let pending = PendingCheck { id: job.id, size: m.done.load(.Acquire), digest: proof.sha256.clone() }
@@ -483,13 +597,15 @@ priv fn download(mut t: Transport, job: Job, m: Meter, limit: u64) -> Outcome ne
         }
         else if actual.is_empty() { result = .Storage }
         else if std.text.ascii_lower_str(actual) != proof.sha256 {
-            // A stale checkpoint must not reproduce the same corrupt prefix.
-            Disk.delete(wide(journal_path(job)))
+            // Invalidate both journal and staging so a locked marker can never
+            // cause Retry to re-hash the same rejected bytes.
+            let _ = remove_file(journal_path(job))
+            let _ = if output.direct { raw_size(file, 0) } else { resize(file, 0) }
             result = .Integrity
         }
     }
     learn_origin(mut t.origins[t.selected], finished, finished-start, m, result == .Complete)
-    if result == .Complete && (output.direct || m.done.load(.Acquire) >= 67108864) {
+    if result == .Complete && is_sparse(path) {
         if output.direct { let _ = direct_sparse(file,false) } else { sparse(file, false) }
     }
     let valid = result == .Complete && length(file) == m.done.load(.Acquire) && Disk.flush(file) != 0
@@ -498,7 +614,7 @@ priv fn download(mut t: Transport, job: Job, m: Meter, limit: u64) -> Outcome ne
     if !valid { return .Storage }
     zone_mark(path)
     if Disk.move_file(wide(path), wide(target)) == 0 { return .Storage }
-    Disk.delete(wide(journal_path(job)))
+    let _ = remove_file(journal_path(job))
     m.finish_ns.store(std.perf.now_ns()-finishing,.Release)
     .Complete
 }

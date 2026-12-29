@@ -8,7 +8,7 @@ priv shareable extern service Native {
 }
 
 priv fn cli(args: Vec<str>) -> u8 needs { Http, Disk, Native, Events, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
-    if args.len() < 3 || args[0] != "--get" {
+    if args.len() < 3 || args.len() > 5 || args[0] != "--get" {
         let _ = std.sys.Stdio.write_out("Blood Download Manager --get URL PATH [1-32] [sha256]\n") ?? ()
         return 2
     }
@@ -19,6 +19,7 @@ priv fn cli(args: Vec<str>) -> u8 needs { Http, Disk, Native, Events, std.sys.Fs
     let full = args[2].replace("/", "\\")
     let pieces = full.split("\\")
     let name = pieces[pieces.len() - 1]
+    if pieces.len() == 1 && name.contains(":") { return 2 }
     let folder = if pieces.len() == 1 { "." } else { full[0..full.len() - name.len()].clone() }
     if name.is_empty() || endpoint(args[1]).is_none() { return 2 }
     let job = Job { id: job_id(), url: args[1].clone(), folder, name: name.clone(), sha256: std.text.ascii_lower_str(checksum) }

@@ -151,3 +151,74 @@ priv fn hash_aligned(file: u64, n: u64, m: Meter) -> str needs { Disk } {
     if Disk.hash_result(state.value,mut digest.items.slice_mut(0,32),32,0) != 0 { return "" }
     std.enc.hex_str(digest)
 }
+
+// Concurrent background verifier for direct I/O transfers. Reads only bytes
+// below the monotonic committed cursor using two page-aligned ping-pong
+// buffers, overlapping disk reads with BCrypt SHA-256 on a separate task.
+priv struct HashFeed {
+    committed: std.sync.Atomic<u64>
+    final_size: std.sync.Atomic<u64>
+    abort: std.sync.Atomic<bool>
+}
+
+priv fn new_hash_feed(initial: u64) -> HashFeed {
+    HashFeed {
+        committed: std.sync.Atomic.new<u64>(initial)
+        final_size: std.sync.Atomic.new<u64>(std.u64.MAX)
+        abort: std.sync.Atomic.new(false)
+    }
+}
+
+priv fn hash_aligned_bg(file: u64, feed: HashFeed, wake: u64, m: Meter) -> str needs { Disk } {
+    let provider = Word {}
+    if Disk.hash_provider(mut provider, wide("SHA256"), 0, 0) != 0 { return "" }
+    defer Disk.hash_close(provider.value, 0)
+    let state = Word {}
+    if Disk.hash_create(provider.value, mut state, 0, 0, 0, 0, 0) != 0 { return "" }
+    defer Disk.hash_destroy(state.value)
+    let event = Disk.new_event(0, 1, 0, 0)
+    if event == 0 { return "" }
+    defer Disk.close(event)
+    let capacity = 1048576u64
+    let buffer = Disk.pages(0, 2 * capacity, 0x3000, 4)
+    if buffer == 0 { return "" }
+    defer { let _ = Disk.free_pages(buffer, 0, 0x8000) }
+    let pos: u64 = 0
+    let next = buffer
+    let previous = buffer + capacity
+    let pending: u32 = 0
+    while true {
+        if feed.abort.load(.Acquire) || m.stop.load(.Acquire) { return "" }
+        let final_n = feed.final_size.load(.Acquire)
+        let avail = if final_n != std.u64.MAX { final_n } else { feed.committed.load(.Acquire) }
+        if final_n != std.u64.MAX && pos >= final_n { break }
+        if pos >= avail {
+            if pending > 0 {
+                if Disk.hash_pages(state.value, previous, pending, 0) != 0 { return "" }
+                pending = 0
+            }
+            let _ = Disk.wait_event(wake, 20)
+            continue
+        }
+        let count = std.num.min(avail - pos, capacity)
+        let want = ((count + 4095) / 4096 * 4096).to_u32()
+        // Low bit on hEvent suppresses IOCP delivery to the transfer's port.
+        let at = Offset { position: pos, event: event | 1 }
+        let actual = Count {}
+        if Disk.read_pages(file, next, want, 0, mut at) == 0 && Disk.error() != 997 { return "" }
+        let ok = pending == 0 || Disk.hash_pages(state.value, previous, pending, 0) == 0
+        if Disk.wait_control(file, mut at, mut actual, 1) == 0 || actual.value.to_u64() != count || !ok { return "" }
+        m.checked.store(pos, .Relaxed)
+        let ready = next
+        next = previous
+        previous = ready
+        pending = actual.value
+        pos += count
+    }
+    if feed.abort.load(.Acquire) || m.stop.load(.Acquire) ||
+        (pending > 0 && Disk.hash_pages(state.value, previous, pending, 0) != 0) { return "" }
+    m.checked.store(pos, .Relaxed)
+    let digest = Vec.filled<u8>(32, 0)
+    if Disk.hash_result(state.value, mut digest.items.slice_mut(0, 32), 32, 0) != 0 { return "" }
+    std.enc.hex_str(digest)
+}

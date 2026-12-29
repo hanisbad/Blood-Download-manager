@@ -12,6 +12,8 @@
 #include <libtorrent/torrent_status.hpp>
 #include <memory>
 #include <limits>
+#include <utility>
+#include <vector>
 
 namespace {
 using sp = lt::settings_pack;
@@ -45,6 +47,7 @@ int rate(uint64_t cap) {
 // without treating data in other fields as separators or starting a new key.
 std::string magnet_text(wstring const& value) {
     auto uri = fs::path(value).u8string();
+    uri.replace(0,8,"magnet:?");
     for (auto pos = uri.find_first_of("?&"); pos != uri.npos; pos=uri.find('&',pos+1)) {
         if (uri.compare(pos+1,5,"x.pe=") != 0) continue;
         for (auto i = pos+6; i+2<uri.size() && uri[i]!='&'; ++i) {
@@ -60,11 +63,47 @@ std::string magnet_text(wstring const& value) {
     return uri;
 }
 
+// The old snapshot remains usable until the replacement is completely written.
+bool save_snapshot(fs::path const& snapshot, std::vector<char> const& bytes) {
+    auto const tmp = snapshot.parent_path() / L"source.torrent.tmp";
+    HANDLE file = CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    auto const length = static_cast<DWORD>(bytes.size()); // bounded to 16 MiB
+    bool const saved = WriteFile(file,bytes.data(),length,&written,nullptr)
+        && written == length && FlushFileBuffers(file);
+    bool const closed = CloseHandle(file) != FALSE;
+    if (saved && closed && MoveFileExW(tmp.c_str(),snapshot.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(tmp.c_str());
+    return false;
+}
+
 struct Source {
     Params args;
     Contents contents;
     wstring title, id;
     bool magnet = false;
+
+    PeerError read_file(fs::path const& p, wstring const& expected, std::vector<char>& bytes) {
+        if (!plain_path(p) || !fs::is_regular_file(p)) return Invalid;
+        auto const n = fs::file_size(p);
+        if (!n || n > 16*1024*1024) return Invalid;
+        bytes.resize(static_cast<size_t>(n));
+        std::ifstream src(p,std::ios::binary);
+        if (!src.read(bytes.data(),static_cast<std::streamsize>(n))) return Invalid;
+        lt::error_code ec;
+        auto parsed = lt::load_torrent_buffer({bytes.data(),static_cast<ptrdiff_t>(n)},ec,{});
+        if (ec || !parsed.ti) return Invalid;
+        auto const hash = identifier(parsed.ti->info_hashes());
+        if (hash.empty()) return Invalid;
+        if (!expected.empty() && hash != expected) return Changed;
+        if (!contents.read(*parsed.ti)) return Unsafe;
+        args = std::move(parsed);
+        id = hash;
+        title = contents.root.wstring();
+        return OK;
+    }
 
     PeerError load(wstring const& input, fs::path const& stage, wstring const& expected) {
         if (input.empty() || input.size() >= 32768) return Invalid;
@@ -72,31 +111,23 @@ struct Source {
         lt::error_code ec;
         if (magnet) {
             args = lt::parse_magnet_uri(magnet_text(input),ec);
-            if (ec) return Invalid;
+            // The publisher requires the full manifest.
+            if (ec || (args.flags & tf::default_dont_download)) return Invalid;
             id = identifier(args.info_hashes);
             title = fs::u8path(args.name).wstring();
             if (!component(title)) title = L"Torrent-" + id.substr(0,12);
         } else {
-            auto p = fs::path(input);
+            auto const p = fs::path(input);
             auto const snapshot = stage / L"source.torrent";
             if (_wcsicmp(p.extension().c_str(),L".torrent") != 0 || !p.is_absolute()) return Invalid;
-            if (!stage.empty() && fs::exists(snapshot)) p = snapshot;
-            if (!fs::is_regular_file(p) || !plain_path(p)) return Invalid;
-            auto const n = fs::file_size(p);
-            if (!n || n > 16*1024*1024) return Invalid;
-            std::vector<char> bytes(static_cast<size_t>(n));
-            std::ifstream src(p,std::ios::binary);
-            if (!src.read(bytes.data(),n)) return Invalid;
-            args = lt::load_torrent_buffer({bytes.data(),static_cast<ptrdiff_t>(n)},ec,{});
-            if (ec || !args.ti) return Invalid;
-            if (!contents.read(*args.ti)) return Unsafe;
-            id = identifier(args.ti->info_hashes());
-            title = contents.root.wstring();
-            if (!stage.empty() && p != snapshot && id == expected) {
-                std::ofstream copy(snapshot,std::ios::binary);
-                copy.write(bytes.data(),n);
-                copy.close();
-                if (!copy) { fs::remove(snapshot); return Storage; }
+            std::vector<char> bytes;
+            auto const cached = stage.empty() ? Invalid : read_file(snapshot,expected,bytes);
+            if (cached == Unsafe) return Unsafe;
+            if (cached != OK) {
+                auto const result = read_file(p,expected,bytes);
+                if (result == Invalid && cached == Changed) return Changed;
+                if (result != OK) return result;
+                if (!stage.empty() && !save_snapshot(snapshot,bytes)) return Storage;
             }
         }
         if (id.empty()) return Invalid;
@@ -120,11 +151,13 @@ struct Session {
     lt::torrent_handle handle;
     bool discovery = false, complete = false;
     uint64_t cap = 0;
+    unsigned payload_polls = 0;
 
     PeerError start(PeerState& io) {
         bool const local = local_test();
-        auto args = source.args;
-        discovery = !args.ti;
+        discovery = !source.args.ti;
+        // Only the discovery pass needs the original parameters again.
+        auto args = discovery ? source.args : std::move(source.args);
         // Metadata-only magnets initially use a no-storage backend. The real
         // destination is untouched until each member path has been checked.
         if (discovery) args.flags |= tf::upload_mode;
@@ -177,7 +210,11 @@ struct Session {
             handle.set_download_limit(rate(io.limit));
             cap = io.limit;
         }
-        auto const st = handle.status(lt::torrent_handle::query_accurate_download_counters);
+        // Include partial blocks near the UI refresh cadence. Every poll still
+        // observes errors, completion and rate changes.
+        bool const accurate = !discovery && payload_polls++ % 3 == 0;
+        auto const st = handle.status(accurate ? lt::torrent_handle::query_accurate_download_counters
+                                               : lt::status_flags_t{});
         if (st.errc) return IoError;
         io.peers = std::max(st.num_peers,0);
         io.upload = std::max(st.upload_payload_rate,0);
@@ -192,10 +229,15 @@ struct Session {
             session.reset();
             return start(io);
         }
+        // Some write failures enter upload mode without setting errc.
+        if (st.flags & tf::upload_mode) return IoError;
         auto const checking = st.state == lt::torrent_status::checking_files
             || st.state == lt::torrent_status::checking_resume_data;
+        // A lightweight sample excludes unfinished pieces. Keep the last
+        // accurate value between samples so progress doesn't oscillate.
+        if (accurate || checking || io.phase == 2)
+            io.done = std::min(io.total,uint64_t(std::max<int64_t>(0,st.total_wanted_done)));
         io.phase = checking ? 2 : 3;
-        io.done = std::min(io.total,uint64_t(std::max<int64_t>(0,st.total_wanted_done)));
         if (st.is_seeding && !checking) {
             complete = true;
             io.phase = 4;

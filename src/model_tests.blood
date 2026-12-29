@@ -342,3 +342,67 @@ test "short tails use the established response and exclude previously saved byte
     assert !finishing_soon(10000000,0,9000000,0,200,1)
     assert !finishing_soon(10000000,0,0,1000,200,1)
 }
+
+test "weighted work stealing shifts more bytes from slower owners and respects boundaries" {
+    let j = Journal { id: 7, tag: "\"v1\"", size: 134217728, written: Vec.filled<u64>(32, 0), aligned: true }
+    let plan = Ranges { live: [Span { head: 0, end: 16 }, Span {}], split_live: true, split_floor: 1 }
+    assert claim_weighted(mut plan, 1, [2000u64, 16000], 90, j)
+    assert plan.live[0].head == 0 && plan.live[0].end < 8 && plan.live[0].end >= 1
+    assert plan.live[1].head == plan.live[0].end && plan.live[1].end == 16
+    assert committed_prefix(j) == 0
+    j.written[0] = 4194304
+    j.written[1] = 8192
+    assert committed_prefix(j) == 4194304 + 8192
+}
+
+test "live-rate finishing_soon does not mask a single slow remaining lane" {
+    // 7 fast lanes pushed 100 MiB/s in the last 250ms, leaving 6 MiB on one 2 MiB/s lane.
+    assert finishing_soon(67108864, 33554432, 60817408, 250, 90, 1)
+    assert !finishing_soon_with_live(67108864, 33554432, 60817408, 250, 2000, 90, 1)
+    // When live lanes themselves are fast, still avoid splitting a tiny tail.
+    assert finishing_soon_with_live(67108864, 33554432, 65011712, 250, 64000, 90, 4)
+}
+
+test "content range parser accepts case-insensitive unit and leading zeros safely" {
+    assert range_size("Bytes 000-007/16", 0, 8) == 16
+    assert range_size("BYTES 0-0/1024", 0, 1) == 1024
+    assert range_matches("Bytes 4096-8191/16384", 4096, 8192, 16384)
+    assert range_size("bytes 0-1/16", 0, 1) == 0
+    assert range_size("items 0-0/16", 0, 1) == 0
+    assert range_size("bytes 0-15/16\r\n", 0, 16) == 16
+}
+
+test "punycode host, throttle persistence, proof reset and mime rejection behave safely" {
+    assert punycode_host("Example.COM") == "example.com"
+    assert punycode_host("[::1]") == "[::1]"
+    assert punycode_host("bücher.example") == "xn--bcher-kva.example"
+    let info = OriginStats { key: "k", ceiling: 16, lanes: 12, visits: 4 }
+    record_throttle(mut info, 1000, 5000)
+    assert info.ceiling == 8 && info.lanes == 8 && info.not_before == 5000 && info.visits == 0
+    record_throttle(mut info, 2000, 6000)
+    assert info.ceiling == 8 && info.not_before == 6000
+    assert retry_backoff_ms(0) == 200 && retry_backoff_ms(1) == 400 && retry_backoff_ms(2) == 800
+    let remote = Proof { sha256: "abc", pinned: false, actual: "xyz" }
+    reset_remote_proof(mut remote)
+    assert remote.sha256.is_empty() && remote.actual.is_empty()
+    let pinned = Proof { sha256: "abc", pinned: true, actual: "xyz" }
+    reset_remote_proof(mut pinned)
+    assert pinned.sha256 == "abc" && pinned.actual.is_empty()
+    assert rejected_mime("text/html; charset=utf-8") && rejected_mime("audio/mpegurl") && !rejected_mime("application/octet-stream")
+}
+
+test "literal filenames preserve percent signs, extensions and exact ETA boundaries" {
+    assert sanitize_name("report%20final.pdf") == "report%20final.pdf"
+    assert suggested_name("/files/report%20final.pdf") == "report final.pdf"
+    let long = ""
+    for _i in 0..170 { long.push("a") }
+    long.push(".pdf")
+    let clean = sanitize_name(long)
+    assert clean.len() <= 160 && clean.ends_with(".pdf")
+    assert eta_seconds(0, 1000) == 0 && eta_seconds(59000, 1000) == 59 && eta_seconds(59001, 1000) == 60
+    assert eta_seconds(1, 1000) == 1 && eta_seconds(3600000, 1000) == 3600
+    let ok_manifest = "{\"name\":\"org.blooddm.bridge\",\"description\":\"Blood Download Manager\",\"type\":\"stdio\",\"path\":\"C:\\\\app.exe\",\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}"
+    let blank_desc = "{\"name\":\"org.blooddm.bridge\",\"description\":\"   \",\"type\":\"stdio\",\"path\":\"C:\\\\app.exe\",\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}"
+    assert matches_host(ok_manifest, "C:\\app.exe", false)
+    assert !matches_host(blank_desc, "C:\\app.exe", false)
+}

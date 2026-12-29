@@ -3,7 +3,16 @@ namespace blooddm
 // An expected checksum binds all ranges even on servers which do not send
 // any usable HTTP validator. It is checked against the staged file in full.
 // An HTTP Content-Digest on a 206 covers only that response, so never use it.
-priv struct Proof { sha256: str = "" }
+priv struct Proof {
+    sha256: str = ""
+    pinned: bool = false
+    actual: str = ""
+}
+
+priv fn reset_remote_proof(mut p: Proof) {
+    p.actual = ""
+    if !p.pinned { p.sha256 = "" }
+}
 
 priv fn representation_sha(value: str) -> str {
     for part in value.split(",") {
@@ -17,10 +26,10 @@ priv fn representation_sha(value: str) -> str {
 }
 
 priv fn repr_hash(r: u64) -> str needs { Http } {
-    let data = Vec.filled<u16>(1024, 0)
-    let n = Count { value: 2048 }
-    if Http.query_named(r, 65535, wide("Repr-Digest"), mut data.items.slice_mut(0, 1024), mut n, 0) == 0 { return "" }
-    representation_sha(std.utf16.utf16_to_utf8_lossy(data[0..n.value.to_u64() / 2]))
+    match query_named_header(r, "Repr-Digest") {
+        .Value(value) => representation_sha(value)
+        _ => ""
+    }
 }
 
 // Accept only MediaFire's HTTPS data nodes and the canonical download URL
@@ -81,25 +90,30 @@ priv fn media_info(key: str, m: Meter) -> str needs { Http, Native } {
 // Both endpoints are fixed HTTPS services. Never follow a redirect or
 // accept an unbounded response from a metadata service.
 priv fn public_json(service: Endpoint, m: Meter, capacity: u64) -> str needs { Http, Native } {
+    if m.stop.load(.Acquire) { return "" }
+    let deadline = Native.ticks() + 2500
     let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
     if session == 0 { return "" }
     defer Http.close(session)
     let _ = Http.timeouts(session, 1500, 1800, 1800, 2500)
     if Http.option(session, 88, Count { value: 0 }, 4) == 0 { return "" }
+    if m.stop.load(.Acquire) || Native.ticks() > deadline { return "" }
     let conn = Http.connect(session, wide(service.host), service.port, 0)
     if conn == 0 { return "" }
     defer Http.close(conn)
+    if m.stop.load(.Acquire) || Native.ticks() > deadline { return "" }
     let r = request(conn, service, "Accept: application/json\r\n")
     if r == 0 { return "" }
     defer Http.close(r)
+    if m.stop.load(.Acquire) || Native.ticks() > deadline { return "" }
     if status_code(r) != 200 || !plain(r) { return "" }
     let buf = Vec.filled<u8>(capacity, 0)
     let used = Count {}
     let n: u64 = 0
-    let deadline = Native.ticks() + 2500
     while n < capacity && !m.stop.load(.Acquire) && Native.ticks() <= deadline {
         if Http.read(r, mut buf.items.slice_mut(n, capacity), (capacity - n).to_u32(), mut used) == 0 { return "" }
         if used.value == 0 {
+            if m.stop.load(.Acquire) || Native.ticks() > deadline { return "" }
             return std.text.from_utf8_slice(buf[0..n]) ?? ""
         }
         n += used.value.to_u64()

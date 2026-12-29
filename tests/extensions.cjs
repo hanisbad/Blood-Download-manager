@@ -17,7 +17,7 @@ function event() {
   };
 }
 
-function fixture(browser) {
+function fixture(browser, overrides = {}) {
   const firefox = browser === 'firefox';
   const prefs = {};
   const items = new Map();
@@ -67,7 +67,10 @@ function fixture(browser) {
       if (!item.paused && this.progress) Object.assign(item, this.progress);
       return [{ ...item }];
     },
-    async cancel() { actions.push('cancel'); },
+    async cancel() {
+      actions.push('cancel');
+      Object.assign(item, { state: 'interrupted', paused: false }, this.afterCancel);
+    },
     async resume() { actions.push('resume'); }
   };
   async function download(props = {}, afterPause = {}) {
@@ -83,7 +86,8 @@ function fixture(browser) {
   }
   const api = { runtime, downloads, storage, action, [firefox ? 'menus' : 'contextMenus']: menus };
   const globals = {
-    [firefox ? 'browser' : 'chrome']: api, URL, console, AbortController, setTimeout, clearTimeout
+    [firefox ? 'browser' : 'chrome']: api, URL, console, AbortController, setTimeout, clearTimeout,
+    performance, ...overrides
   };
   const script = name => read(browser, "messages.js") + "\n" + read(browser, name);
   vm.runInNewContext(script('worker.js'), globals);
@@ -126,7 +130,132 @@ test('Firefox waits for partial data and leaves completed transfers alone', asyn
   assert.deepEqual(await f.download({ bytesReceived: 0 }), ['pause', 'cancel']);
 });
 
+test('Firefox checks immediately, backs off and stops after one second or a state change', async () => {
+  let now = 0;
+  const searches = [];
+  const f = fixture('firefox', {
+    performance: { now: () => now },
+    setTimeout(resolve, delay) { now += delay; resolve(); }
+  });
+  const search = f.downloads.search.bind(f.downloads);
+  f.downloads.search = async query => {
+    searches.push(now);
+    return search(query);
+  };
+  assert.deepEqual(await f.download({ bytesReceived: 0 }), []);
+  assert.deepEqual(searches, [0, 10, 30, 70, 150, 230, 310, 390, 470, 550, 630, 710, 790, 870, 950, 1000]);
+  for (const progress of [{ state: 'complete' }, { state: 'interrupted' }, { paused: true }]) {
+    searches.length = 0;
+    now = 0;
+    f.downloads.progress = progress;
+    assert.deepEqual(await f.download({ bytesReceived: 0 }), []);
+    assert.deepEqual(searches, [0]);
+  }
+  assert.equal(f.messages.length, 0);
+});
+
+test('Chrome warns when cancellation resolves after the browser already finished', async () => {
+  const f = fixture('chrome');
+  f.downloads.afterCancel = { state: 'complete' };
+  assert.deepEqual(await f.download(), ['pause', 'cancel']);
+  assert.equal(f.prefs.lastCode, 'duplicate');
+  assert.equal(f.action.badge, '!');
+});
+
+test('Chrome overlaps the local icon lookup with pause and search using one timeout', async () => {
+  const events = [];
+  const referrer = 'https://news.example.org/article';
+  let endpoint, signal, expire;
+  const f = fixture('chrome', {
+    fetch(url, options) {
+      events.push('fetch');
+      endpoint = url;
+      signal = options.signal;
+      return new Promise(() => {});
+    },
+    setTimeout(callback, ms) { events.push(ms); expire = callback; },
+    clearTimeout() {}
+  });
+  f.runtime.getURL = path => 'chrome-extension://test' + path;
+  for (const key of ['pause', 'search']) {
+    const original = f.downloads[key].bind(f.downloads);
+    f.downloads[key] = query => { events.push(key); return original(query); };
+  }
+  const pending = f.download({ referrer });
+  await tick();
+  assert.deepEqual(events, ['fetch', 100, 'pause', 'search']);
+  assert.equal(endpoint.protocol, 'chrome-extension:');
+  assert.equal(endpoint.pathname, '/_favicon/');
+  assert.equal(endpoint.searchParams.get('pageUrl'), referrer);
+  assert.equal(f.messages.length, 0);
+  expire();
+  assert.deepEqual(await pending, ['pause', 'cancel']);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(f.messages, [{ op: 'download', url: origin + 'report.bin', name: 'report.bin', size: 999 }]);
+});
+
+test('Chrome aborts an outstanding icon lookup when paused metadata rules out handoff', async () => {
+  let signal;
+  const f = fixture('chrome', {
+    fetch(url, options) { signal = options.signal; return new Promise(() => {}); }
+  });
+  f.runtime.getURL = path => 'chrome-extension://test' + path;
+  assert.deepEqual(await f.download({}, { danger: 'dangerous' }), ['pause', 'resume']);
+  assert.equal(signal?.aborted, true);
+  assert.equal(f.messages.length, 0);
+});
+
+test('Chrome sends only matching cached pixels and discards an obsolete origin icon', async () => {
+  const f = fixture('chrome', {
+    btoa,
+    async fetch() { return { ok: true, async blob() {} }; },
+    async createImageBitmap() { return { close() {} }; },
+    OffscreenCanvas: class {
+      getContext() {
+        const data = new Uint8ClampedArray(16 * 16 * 4);
+        data.set([255, 128, 0, 128]);
+        return { drawImage() {}, getImageData: () => ({ data }) };
+      }
+    }
+  });
+  f.runtime.getURL = path => 'chrome-extension://test' + path;
+  const pixels = Buffer.alloc(16 * 16 * 4);
+  pixels.set([0, 64, 128, 128]);
+  assert.deepEqual(await f.download({ referrer: 'https://news.example.org/article' }), ['pause', 'cancel']);
+  assert.deepEqual(f.messages[0], {
+    op: 'download', url: origin + 'report.bin', name: 'report.bin', size: 999, favicon: pixels.toString('base64')
+  });
+  const finalUrl = 'https://cdn.example.org/report.bin';
+  assert.deepEqual(await f.download({}, { finalUrl }), ['pause', 'cancel']);
+  assert.deepEqual(f.messages[1], { op: 'download', url: finalUrl, name: 'report.bin', size: 999 });
+});
+
 for (const browser of ['chrome', 'firefox']) {
+  test(browser + ' rejects extensionless HLS even with video capture enabled', async () => {
+    const f = fixture(browser);
+    f.prefs.videoEnabled = true;
+    for (const mime of ['audio/mpegurl', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl',
+      'application/x-mpegurl', 'Audio/MpegURL; charset=utf-8']) {
+      const playlist = { url: origin + 'playlist?id=1', filename: 'stream', mime };
+      assert.deepEqual(await f.download(playlist), [], mime);
+      assert.deepEqual(await f.download({}, playlist), ['pause', 'resume'], mime);
+    }
+    assert.equal(f.messages.length, 0);
+  });
+
+  test(browser + ' honors capture and exclusion changes during pause', async () => {
+    for (const change of [{ enabled: false }, { excludedSites: ['example.org'] }, { excludedExtensions: ['bin'] }]) {
+      const f = fixture(browser);
+      const pause = f.downloads.pause.bind(f.downloads);
+      f.downloads.pause = async id => {
+        await pause(id);
+        await f.storage.local.set(change);
+      };
+      assert.deepEqual(await f.download(), ['pause', 'resume']);
+      assert.equal(f.messages.length, 0);
+    }
+  });
+
   test(browser + ' translates the popup and right-click menus for every desktop language', async () => {
     const f = fixture(browser);
     const catalogs = JSON.parse(read('locales','browser.json'));

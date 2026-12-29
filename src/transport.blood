@@ -10,6 +10,7 @@ priv struct OriginStats {
     visits: u64 = 0
     rtt: u64 = 0
     ceiling: u64 = 32
+    not_before: u64 = 0
 }
 
 priv struct Transport {
@@ -20,19 +21,38 @@ priv struct Transport {
     selected: u64 = 0
 }
 
+// WinHttpConnect expects ASCII. Preserve IPv6 literals and existing ASCII
+// server names, including local names that do not follow DNS label rules.
+priv fn punycode_host(host: str) -> str {
+    if std.text.is_ascii(host) { return std.text.ascii_lower_str(host) }
+    std.url.domain_to_ascii(host) ?? ""
+}
+
 priv fn origin_key(ep: Endpoint) -> str {
-    "${ep.secure}/${std.text.ascii_lower_str(ep.host)}/${ep.port}"
+    "${ep.secure}/${punycode_host(ep.host)}/${ep.port}"
 }
 
 priv fn choose_origin(mut t: Transport, ep: Endpoint, now: u64) {
     let key = origin_key(ep)
     for i in 0..t.origins.len() {
         if t.origins[i].key != key { continue }
-        if now > t.origins[i].last + 300000 { t.origins[i] = OriginStats { key: key.clone() } }
+        let last = t.origins[i].last
+        if now >= t.origins[i].not_before && now > last && now - last > 300000 {
+            t.origins[i] = OriginStats { key: key.clone() }
+        }
         t.selected = i
         return
     }
-    if t.origins.len() == 16 { let _ = t.origins.remove(0) ?? OriginStats { key: "" } }
+    if t.origins.len() == 16 {
+        // Retain active Retry-After deadlines ahead of idle profiles.
+        let oldest: u64 = 0
+        for i in 1..t.origins.len() {
+            let a = std.num.max(now, t.origins[i].not_before)
+            let b = std.num.max(now, t.origins[oldest].not_before)
+            if a < b || (a == b && t.origins[i].last < t.origins[oldest].last) { oldest = i }
+        }
+        let _ = t.origins.remove(oldest) ?? OriginStats { key: "" }
+    }
     t.selected = t.origins.len()
     t.origins.push(OriginStats { key })
 }
@@ -41,11 +61,28 @@ priv fn flight_bytes(rate: u64, ms: u64, cap: u64) -> u64 {
     std.num.min(cap, std.num.max(65536u64, std.num.min(rate, 10000000000u64) * std.num.min(ms, 5000u64) / 500))
 }
 
+// Both times are absolute GetTickCount64 milliseconds. Overlapping replies
+// extend a single embargo without repeatedly halving the same ceiling.
+priv fn record_throttle(mut info: OriginStats, now: u64, retry_until: u64) {
+    info.last = now
+    if now >= info.not_before {
+        info.ceiling = std.num.max(1u64, info.ceiling / 2)
+    }
+    info.not_before = std.num.max(info.not_before, retry_until)
+    info.lanes = std.num.min(info.lanes, info.ceiling)
+    info.visits = 0
+}
+
+// Zero-based transient failures only. A protocol fallback has no backoff.
+priv fn retry_backoff_ms(attempt: u64) -> u64 {
+    200u64 << std.num.min(6u64, attempt)
+}
+
 priv fn learn_origin(mut info: OriginStats, now: u64, elapsed: u64, m: Meter, complete: bool) {
     info.last = now
     let peak = std.num.max(1u64, m.peak.load(.Acquire))
     if m.backoff.load(.Acquire) {
-        info.ceiling = std.num.max(1u64, peak/2)
+        info.ceiling = std.num.min(info.ceiling, std.num.max(1u64, peak/2))
         info.lanes = std.num.min(info.lanes, info.ceiling)
         info.visits = 0
         return
@@ -91,13 +128,15 @@ priv fn prepare_session(mut t: Transport) needs { Http } {
 // Reuse the asynchronous WinHTTP session, not a request handle. Every new
 // request disables cookies and automatic sign-in, including after redirects.
 priv fn open_transport(mut t: Transport, ep: Endpoint) -> u64 needs { Http } {
-    let key = origin_key(ep)
+    let host = punycode_host(ep.host)
+    if host.is_empty() { return 0 }
+    let key = "${ep.secure}/$host/${ep.port}"
     if t.conn != 0 && key == t.connected { return t.conn }
     if t.conn != 0 { Http.close(t.conn)
         t.conn = 0 }
     prepare_session(mut t)
     if t.session == 0 { return 0 }
-    t.conn = Http.connect(t.session, wide(ep.host), ep.port, 0)
+    t.conn = Http.connect(t.session, wide(host), ep.port, 0)
     t.connected = key
     t.conn
 }
@@ -115,7 +154,7 @@ priv fn protocol_used(request_handle: u64) -> u32 needs { Http } {
 }
 
 priv fn retry_delay(r: u64, attempt: u64) -> u64 needs { Http, Native } {
-    let delay = 200u64 << std.num.min(6u64, attempt)
+    let delay = retry_backoff_ms(attempt)
     let value = header(r, 36)
     if value.is_empty() { return delay }
     let parsed: Option<u64> = try std.num.parse_u64(value)
