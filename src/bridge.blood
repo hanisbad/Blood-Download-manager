@@ -106,7 +106,7 @@ priv fn file_probe(msg: Incoming) -> u64 needs { Http } {
     if (code != 200 && code != 206) || !plain(r) { return 0 }
     let mime = std.text.ascii_lower_str(header(r, 1))
     if mime.starts_with("text/html") || mime.starts_with("application/xhtml") { return 0 }
-    let n = if code == 206 { probe_size(header(r, 53), 1) } else { content_size(r) }
+    let n = if code == 206 { range_size(header(r, 53), 0, 1) } else { content_size(r) }
     if msg.size == 0 || msg.size == n { n } else { 0 }
 }
 
@@ -153,7 +153,9 @@ priv fn deliver(msg: Incoming, firefox: bool) -> bool needs { Bridge, Native, Sh
     let size = file_probe(msg)
     if size == 0 { return false }
     let ticket_data = msg
-    ticket_data.size = size
+    // Zero rejects the probe. A valid response with no Content-Length has
+    // an unknown size, represented by zero only after acceptance.
+    ticket_data.size = if size == std.u64.MAX { 0 } else { size }
     let root = profile_path(profile)
     let w = start_desktop(class_name, true)
     if w == 0 { return false }
@@ -171,8 +173,28 @@ priv fn deliver(msg: Incoming, firefox: bool) -> bool needs { Bridge, Native, Sh
     }
     Win.post(w, 0x8004, ticket, 0)
     for _i in 0..300 {
-        if exists(ack) { return read_text(ack) == "accepted" }
+        if exists(ack) {
+            let answer = read_text(ack)
+            if !answer.is_empty() { return answer == "accepted" }
+        }
         Native.sleep(15)
+    }
+    // After the deadline, consume the ticket before reporting failure.
+    // A sharing violation means a queue commit may already be in flight.
+    while true {
+        let cancel = claim_ticket(path)
+        if cancel != std.u64.MAX {
+            Disk.close(cancel)
+            return false
+        }
+        if Disk.error() != 32 { break }
+        Native.sleep(15)
+    }
+    if read_text(ack) == "accepted" { return true }
+    // A desktop exit or failed acknowledgement can follow a durable save.
+    let lib = load_library(local_path(root,"queue.json"),"")
+    for job in lib.jobs {
+        if job.id == ticket { return true }
     }
     false
 }
@@ -190,11 +212,34 @@ priv fn native_message(firefox: bool) -> u8 needs { Bridge, Native, Shell, Win, 
     reply(if deliver(msg,firefox) { "{\"accepted\":true}" } else { "{\"accepted\":false}" })
 }
 
+// OPEN_EXISTING, no sharing, DELETE_ON_CLOSE. Either the host cancels
+// or the desktop commits this ticket. The loser cannot reopen it.
+priv fn claim_ticket(path: str) -> u64 needs { Disk } {
+    Disk.open(wide(path),0x80010000,0,0,3,0x04200080,0)
+}
+
+// Hold the ticket only for the queue write and its acknowledgement.
+// Destination checks and window activation may take arbitrarily long.
+priv fn commit_ticket(mut a: App, path: str, ok: bool) -> bool needs { Disk, std.sys.Fs } {
+    let claim = claim_ticket(path)
+    if claim == std.u64.MAX { return false }
+    defer Disk.close(claim)
+    if ok {
+        persist(mut a)
+        if !a.save_failed {
+            let _ = save_text("$path.ack", "accepted")
+            return true
+        }
+    }
+    let _ = save_text("$path.ack", "declined")
+    false
+}
+
 priv fn accept_ticket(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sys.Fs } {
+    if ticket == 0 { return false }
     let path = local_path(a.root, "incoming-$ticket.json")
     let msg = std.json.decode<Incoming>(read_text(path)) ?? Incoming { op: "" }
     if msg.op != "download" { return false }
-    Disk.delete(wide(path))
     // Acknowledge a persisted, unscheduled job. Waiting for the user here
     // would time out the extension and make Chrome start a second copy.
     let old_filter = a.view.filter
@@ -204,35 +249,32 @@ priv fn accept_ticket(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sy
         // The extension supplies a fixed-size pixel buffer. Never follow an
         // icon URL or store the browser's referring page in the library.
         let index = a.lib.jobs.len()-1
+        a.lib.jobs[index].id = ticket
         a.lib.jobs[index].total = msg.size
         if msg.favicon.len() == 1368 {
             a.lib.jobs[index].favicon = msg.favicon.clone()
         }
-        persist(mut a)
-        if !a.save_failed && save_text("$path.ack", "accepted") {
-            // Switch only after the ticket has been accepted. A failed queue
-            // write must leave an already-open Settings page untouched.
-            // Only a cold browser launch starts compact. Preserve the existing frame.
-            received(mut a.view, a.lib.jobs.len())
-            // Request focus once per accepted ticket, even without a folder
-            // prompt. Windows can keep keyboard focus in the browser. Show
-            // the queue above ordinary windows without stealing input or
-            // leaving an unpinned window in the always-on-top band.
-            let w = a.view.w
-            Win.place(w, 0, 0, 0, 0, 0, 0x53)
-            Win.activate(w)
-            if Win.foreground() != w {
-                pin_window(w, true)
-                if !a.lib.pinned { pin_window(w, false) }
-            }
-            if a.view.prompt != 0 { raise_save(w) }
-            return true
-        }
+    }
+    if !commit_ticket(mut a,path,ok) {
+        if !ok { return false }
         let _ = a.lib.jobs.pop() ?? Job { id: 0, url: "", folder: "", name: "" }
         a.view.filter = old_filter
         a.view.select_new = old_select
-        persist(mut a)
+        if a.save_failed { persist(mut a) }
+        return false
     }
-    let _ = save_text("$path.ack", "declined")
-    false
+    // A failed queue write must leave an already-open Settings page untouched.
+    // Only a cold browser launch starts compact. Preserve the existing frame.
+    received(mut a.view, a.lib.jobs.len())
+    // Request focus once per accepted ticket without leaving an unpinned
+    // window in the always-on-top band.
+    let w = a.view.w
+    Win.place(w, 0, 0, 0, 0, 0, 0x53)
+    Win.activate(w)
+    if Win.foreground() != w {
+        pin_window(w, true)
+        if !a.lib.pinned { pin_window(w, false) }
+    }
+    if a.view.prompt != 0 { raise_save(w) }
+    true
 }

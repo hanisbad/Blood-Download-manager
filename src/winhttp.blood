@@ -51,10 +51,21 @@ priv fn timestamp(s: str) -> u64 needs { Http } {
     ticks[0] / 10000000
 }
 
+// A saved ETag can become a request header before we hear from the server.
+// Accept only a quoted opaque tag, with no embedded quotes or controls.
+priv fn strong_tag(tag: str) -> bool {
+    if tag.len() < 2 || tag.len() > 4096 || !tag.starts_with("\"") || !tag.ends_with("\"") { return false }
+    for i in 1..tag.len()-1 {
+        let b = tag.byte(i)
+        if b < 33 || b == 34 || b == 127 { return false }
+    }
+    true
+}
+
 // RFC 9110 sections 8.8.2 and 13.1.5. Never send a weak tag in If-Range.
 priv fn validator(r: u64) -> str needs { Http } {
     let tag = header(r, 54)
-    if tag.starts_with("\"") && tag.ends_with("\"") && tag.len() >= 2 { return tag }
+    if strong_tag(tag) { return tag }
     if !tag.is_empty() { return "" }
     let stamp = header(r, 11)
     let modified = timestamp(stamp)
@@ -82,13 +93,15 @@ priv fn plain(r: u64) -> bool needs { Http } {
     enc.is_empty() || enc == "identity"
 }
 
-priv fn probe_size(range: str, requested: u64) -> u64 {
+// The requested end is exclusive. A shorter reply is valid only at the
+// current end of the representation, which may differ from a saved size.
+priv fn range_size(range: str, start: u64, end: u64) -> u64 {
     let fields = range.split("/")
     if fields.len() != 2 { return 0 }
     let n = std.num.parse_u64(fields[1]) ?? 0
-    if n == 0 || n > 0x7FFFFFFFFFFFFFFF { return 0 }
-    let last = std.num.min(n, requested) - 1
-    if fields[0] == "bytes 0-$last" { n } else { 0 }
+    if n <= start || end <= start || n > 0x7FFFFFFFFFFFFFFF { return 0 }
+    let last = std.num.min(n, end) - 1
+    if fields[0] == "bytes $start-$last" { n } else { 0 }
 }
 
 priv fn http_error(code: u64) -> str {

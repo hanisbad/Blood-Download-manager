@@ -39,12 +39,13 @@ class Remote(LargeFile):
         super().do_GET()
 
 
-def verify_resume(requests, size, saved):
+def verify_resume(requests, size, saved, allow_probe=False):
     for path in {item[0] for item in requests}:
         group = [(r, tag) for url, r, tag in requests if url == path]
-        assert group[0] == ("bytes=0-0", None), group
+        if allow_probe and group[0] == ("bytes=0-0", None):
+            group = group[1:]
         ranges = []
-        for request, tag in group[1:]:
+        for request, tag in group:
             assert tag == '"large-pattern-v1"'
             match = re.fullmatch(r"bytes=(\d+)-(\d+)", request)
             assert match, request
@@ -97,7 +98,7 @@ def batch_names(exe, count=32):
             close(proc)
 
 
-def measure(exe, case):
+def measure(exe, case, allow_probe=False):
     if case == "names":
         return batch_names(exe)
     count, size, delay, rate = {
@@ -141,7 +142,7 @@ def measure(exe, case):
             assert not list(folder.glob(".blooddm-*"))
             if case == "resume":
                 assert len({r[0] for r in server.log}) == count
-                verify_resume(server.log, size, size//4)
+                verify_resume(server.log, size, size//4, allow_probe)
             print(case, exe.parent.name, elapsed, "ms,", len(server.log), "requests", flush=True)
             return elapsed, len(server.log)
         finally:
@@ -161,7 +162,7 @@ if __name__ == "__main__":
         for trial in range(args.repeat):
             offset = trial % len(builds)
             for exe in builds[offset:] + builds[:offset]:
-                duration, requests = measure(exe, name)
+                duration, requests = measure(exe, name, exe != builds[-1])
                 samples[exe].append(duration)
                 if name == "resume" and exe == builds[-1]:
                     assert requests <= 20, requests

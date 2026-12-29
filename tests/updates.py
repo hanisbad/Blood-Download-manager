@@ -96,12 +96,20 @@ def fixture():
             assert "up to date" in text(380) and "0.6.0" in text(383)
             click(381)
             wait(lambda: not u.IsWindowVisible(ctrl(381)))
+            stamp = home / "last-update-check.txt"
+            stamp.unlink()
             command(149)
             wait(lambda: u.IsWindowVisible(ctrl(381)))
             assert "Could not check" in text(380)
             click(381)
             assert api.calls == 3
-            print("Automatic notice, restart cooldown, manual check and HTTP error passed.")
+            assert not stamp.exists()
+            close(proc)
+            proc = launch(exe, home)
+            assert u.PostMessageW(window(), 0x113, 9, 0)
+            wait(lambda: api.calls == 4)
+            assert not stamp.exists()
+            print("Automatic notice, daily cooldown, manual check and retry after HTTP error passed.")
         finally:
             if proc.poll() is None:
                 close(proc)

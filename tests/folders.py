@@ -7,7 +7,7 @@ import time
 
 from host import send
 from transfers import BODY, Origin
-from windows import ROOT, capture, choose, click, close, ctrl, enter, launch_folio as launch, row, text, u, wait
+from windows import ROOT, capture, choose, click, close, ctrl, enter, launch_folio as launch, row, set_text, text, u, wait
 
 exe = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "dist" / "BloodDM.exe"
 screens = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -17,6 +17,27 @@ def asking():
     return u.IsWindowVisible(ctrl(194))
 
 
+def mixed_paths():
+    with Origin() as server, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        target = root / "same.bin"
+        proc = launch(exe, root)
+        try:
+            for path in (target.as_posix(), str(target)):
+                enter(server.url + "/tiny/same.bin")
+                wait(asking)
+                set_text(190, path)
+                click(195)
+                wait(lambda: not asking())
+            jobs = json.loads((root/"queue.json").read_text("utf8"))["jobs"]
+            assert [j["name"] for j in jobs] == ["same.bin", "same (1).bin"]
+            assert all(j["folder"] == tmp and j["state"] == "Paused" for j in jobs)
+            assert not server.requests
+        finally:
+            close(proc)
+
+
+mixed_paths()
 with Origin() as server, tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     one = root / "First"

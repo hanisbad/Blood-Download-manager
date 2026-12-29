@@ -15,7 +15,10 @@ priv struct App {
 
 priv fn load_library(path: str, folder: str) -> Library needs { std.sys.Fs } {
     let lib = std.json.decode<Library>(read_text(path)) ?? Library { folder: folder.clone() }
+    lib.folder = lib.folder.replace("/","\\")
     for job in mut lib.jobs {
+        if job.folder.contains("/") { job.folder = job.folder.replace("/","\\") }
+        if job.total == std.u64.MAX { job.total = 0 }
         job.peers = 0
         job.upload = 0
         if job.state == "Queued" || job.state == "Downloading" || job.state == "Pausing" {
@@ -125,7 +128,7 @@ priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u
 // Already accepted tickets keep their own names when the folder is shared.
 priv fn confirm_folder(mut a: App, action: u64) needs { Win, Disk } {
     let d = save_dialog(a.view.w)
-    let raw = caption(Win.ctrl(d,190)).trim()
+    let raw = caption(Win.ctrl(d,190)).trim().replace("/","\\")
     let requested = destination_name(raw)
     let folder = destination_folder(raw,requested,a.lib.folder)
     let remember = Win.send(Win.ctrl(d,192),0xf0,0,0) == 1
@@ -549,6 +552,11 @@ priv fn refresh(mut a: App, m: Vec<std.sync.Shared<Work>>) needs { Win, Gdi } {
     courier_state(mut a.view, pose, level, liquid_enabled(a.view.w, a.lib))
 }
 
+// A complete checkpoint can finish without opening a download lane.
+priv fn progress_ready(meter: Meter) -> bool {
+    meter.lanes.load(.Acquire) > 0 || meter.checking.load(.Acquire) || meter.reused.load(.Acquire) > 0
+}
+
 priv fn sample(mut job: Job, mut live: Live, meter: Meter, now: u64, w: u64) needs { Win } {
     let done = meter.done.load(.Acquire)
     let prior = std.num.max(live.last_bytes, meter.reused.load(.Acquire))
@@ -560,7 +568,7 @@ priv fn sample(mut job: Job, mut live: Live, meter: Meter, now: u64, w: u64) nee
         live.last_tick = now
     }
     live.phase = transfer_phase(w,meter)
-    if meter.lanes.load(.Acquire) > 0 {
+    if progress_ready(meter) {
         job.done = done
         job.total = meter.total.load(.Acquire)
         job.peers = meter.peers.load(.Acquire)
@@ -573,7 +581,7 @@ priv fn finish(mut a: App, i: u64, report: Report, meter: Meter) needs { Win, Di
         remove(mut a.lib,i)
         return
     }
-    if meter.lanes.load(.Acquire) > 0 {
+    if progress_ready(meter) {
         if meter.reused.load(.Acquire) == 0 { a.lib.jobs[i].elapsed_ms = 0 }
         a.lib.jobs[i].elapsed_ms += report.elapsed
     }

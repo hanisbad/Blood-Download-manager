@@ -113,13 +113,21 @@ priv fn resume_check(mut output: OutputFile, job: Job, m: Meter, digest: str, ex
     true
 }
 
-priv fn chunks(size: u64, limit: u64) -> u64 {
+// A cold 4 MiB-buffer transfer can keep finer boundaries without shrinking
+// any read. For larger buffers wait for slow setup or measured throughput.
+priv fn fine_sections(size: u64, rate: u64, setup: u64) -> bool {
+    if size <= 67108864 || size > 1073741824 { return false }
+    if rate != 0 { return rate < 134217728 }
+    size < 268435456 || setup >= 120
+}
+
+priv fn chunks(size: u64, limit: u64, fine: bool) -> u64 {
     // More work units than connections on large transfers. The ticket size
     // grows with the file so the queue avoids both tiny-range overhead and a
     // single slow tail. A freed worker immediately claims the next ticket.
     if size <= 1048576 || limit == 1 { return 1 }
     let quantum = if size < 8388608 { 524288u64 } else if size <= 67108864 { 2097152u64 }
-        else if size <= 1073741824 { 8388608u64 } else { 16777216u64 }
+        else if fine { 4194304u64 } else if size <= 1073741824 { 8388608u64 } else { 16777216u64 }
     let target = std.num.min((size - 1) / quantum + 1, limit)
     let needed = (size - 1) / quantum + 1
     let waves = (needed + target - 1) / target
@@ -152,6 +160,7 @@ priv struct Source {
     setup_ms: u64
     initial_hint: u64
     block_hint: u64
+    fine: bool = false
     path: str
     aligned: bool = false
     direct: bool = false
@@ -166,26 +175,29 @@ priv struct Pacer {
     deadline: u64 = 0
 }
 
-priv fn read_size(m: Meter, available: u64) -> u64 {
-    let rate = m.limit_bps.load(.Acquire)
+priv fn read_size(rate: u64, available: u64) -> u64 {
     if rate == 0 { return available }
     std.num.min(available, std.num.max(1u64, rate / 20))
 }
 
-priv fn pace(mut clock: Pacer, m: Meter, bytes: u64) -> bool needs { Native } {
-    let rate = m.limit_bps.load(.Acquire)
-    if rate == 0 {
-        clock.rate = 0
-        return true
-    }
-    let now = std.perf.now_ns()
+priv fn reserve_time(mut clock: Pacer, rate: u64, bytes: u64, now: u64) -> u64 {
     if clock.rate != rate {
         clock.rate = rate
         clock.deadline = now
     }
+    if rate == 0 { return now }
     // Carry timer rounding forward, but never bank a long network stall.
     if now > clock.deadline + 50000000 { clock.deadline = now - 50000000 }
     clock.deadline += bytes * 1000000000 / rate
+    clock.deadline
+}
+
+// A plain response has no other outstanding operations. Multipart transfers
+// use the same clock but continue draining their completion port.
+priv fn pace_stream(mut clock: Pacer, m: Meter, rate: u64, bytes: u64) -> bool needs { Native } {
+    if rate == 0 { clock.rate = 0
+        return true }
+    let deadline = reserve_time(mut clock,rate,bytes,std.perf.now_ns())
     while true {
         if m.stop.load(.Acquire) { return false }
         if m.limit_bps.load(.Acquire) != rate {
@@ -193,8 +205,8 @@ priv fn pace(mut clock: Pacer, m: Meter, bytes: u64) -> bool needs { Native } {
             return true
         }
         let current = std.perf.now_ns()
-        if current >= clock.deadline { return true }
-        Native.sleep(std.num.min(20u64, (clock.deadline - current + 999999) / 1000000).to_u32())
+        if current >= deadline { return true }
+        Native.sleep(std.num.min(20u64, (deadline - current + 999999) / 1000000).to_u32())
     }
     true
 }
@@ -207,15 +219,20 @@ priv fn retry_wait(m: Meter, delay: u64) needs { Native } {
 }
 
 priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u64) -> Outcome needs { Http, Disk, Native, std.sys.Fs, Events } {
-    let clock = Pacer {}
     let record = Journal { aligned: src.direct, id: job.id, tag: src.identity.clone(), size: src.size, written: Vec.filled<u64>(src.count, 0) }
     let resume = false
-    if length(src.file) == src.size {
+    let actual = length(src.file)
+    if actual == src.size || padded_tail(actual,src.size) {
         let saved = try std.json.decode<Journal>(read_text(src.path))
         if saved is .Ok(prior) {
-            if verified(prior, job.id, src.identity, src.size) {
+            if verified(prior, job.id, src.identity, src.size) &&
+                (actual == src.size || resumable_direct(prior)) {
                 // Reuse the original boundaries even if the user changed the limit.
                 if src.direct && !resumable_direct(prior) { return .Storage }
+                if actual != src.size {
+                    let trimmed = if src.direct { raw_size(src.file,src.size) } else { resize(src.file,src.size) }
+                    if !trimmed { return .Storage }
+                }
                 src.count = prior.written.len()
                 record = move prior
                 resume = true
@@ -223,6 +240,9 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
         }
     }
     if !resume {
+        // The response starts at a saved offset. A missing or replaced
+        // checkpoint must never turn that response into a fresh download.
+        if wire.seed.end != 0 { return .Changed }
         Disk.delete(wide(src.path))
         if !src.direct && !resize(src.file, 0) { return .Storage }
         // Large ranges may start deep in the file. Reserve their logical
@@ -249,7 +269,7 @@ priv fn multipart(mut wire: Wire, mut src: Source, job: Job, m: Meter, limit: u6
     m.total.store(src.size, .Relaxed)
     // The pump publishes the live handle count, not the configured ceiling.
     m.lanes.store(0, .Relaxed)
-    let verdict = pump(mut wire, src, m, width, mut record, mut clock)
+    let verdict = pump(mut wire, src, m, width, mut record)
     if src.direct && length(src.file) != src.size && !raw_size(src.file,src.size) { return .Storage }
     if verdict == .Complete && m.done.load(.Acquire) != src.size { return .Network }
     if verdict != .Complete && !src.identity.is_empty() {
@@ -308,15 +328,30 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     defer Disk.close(port)
     if port > (std.u64.MAX >> 6) { return .Network }
     let wire = Wire { conn, port }
+    if resume_probe {
+        let saved = try std.json.decode<Journal>(read_text(journal_path(job)))
+        if saved is .Ok(j) {
+            wire.seed = first_missing(j,job.id,width,m.same_origin.load(.Acquire),history.rtt)
+            if wire.seed.end != 0 && !matches_partial(path,j) { wire.seed = ResumeRange {} }
+        }
+    }
     let direct_allowed = true
     let probe = true
     let key = if proof.sha256.is_empty() { media_key(ep) } else { "" }
     let info = ""
     for attempt in 0..4 {
-        if attempt > 0 { let _ = m.retries.fetch_add(1, .Relaxed)
+        if attempt > 0 {
+            wire.seed = ResumeRange {}
+            let _ = m.retries.fetch_add(1, .Relaxed)
             retry_wait(m, 2u64 << attempt) }
         if m.stop.load(.Acquire) { return .Paused }
-        let range = if !probe { "" } else if resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
+        let seeded = wire.seed.end != 0
+        let range = if seeded {
+            let start = wire.seed.start
+            let last = wire.seed.end-1
+            let etag = wire.seed.tag
+            "Range: bytes=$start-$last\r\nIf-Range: $etag\r\n"
+        } else if !probe { "" } else if resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
         let sent = Native.ticks()
         let ready = false
         let header_ms: u64 = 0
@@ -343,6 +378,7 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
         let protocol = protocol_used(r)
         if protocol != 0 { m.protocol.store(protocol.to_u64(), .Release) }
         if code == 200 {
+            wire.seed = ResumeRange {}
             let n = content_size(r)
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, n) }
@@ -353,20 +389,27 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
             continue
         }
         if probe && code == 206 {
-            let section = header(r, 53)
-            let size = if resume_probe { probe_size(section, 1) } else { complete_range(section) }
+            let start = if seeded { wire.seed.start } else { 0u64 }
+            let end = if seeded { wire.seed.end } else if resume_probe { 1u64 } else { std.u64.MAX }
+            let size = range_size(header(r, 53),start,end)
             let n = content_size(r)
-            let expected = if resume_probe { 1u64 } else { size }
-            if size == 0 || !plain(r) || (n != std.u64.MAX && n != expected) {
+            if size == 0 || !plain(r) || (n != std.u64.MAX && n != std.num.min(size,end)-start) {
+                if seeded { return .Changed }
                 probe = false
                 continue
             }
             let tag = validator(r)
+            if seeded {
+                // An origin ignoring If-Range can return a different length.
+                // Discard that response and probe again before reusing bytes.
+                if tag != wire.seed.tag { continue }
+                if size != wire.seed.size { return .Changed }
+            }
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, size) }
             if resume_probe && resume_check(mut output,job,m,proof.sha256,size) { return .Complete }
             let identity = if !tag.is_empty() { tag.clone() } else if !proof.sha256.is_empty() { "sha256:${proof.sha256}" } else { "" }
-            if resume_probe { close_initial(mut wire) }
+            if resume_probe && !seeded { close_initial(mut wire) }
             if identity.is_empty() || size <= 8192 {
                 // This response can finish as-is. Never stitch ranges without
                 // a validator or an independently checked whole-file digest.
@@ -381,8 +424,9 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
                 let direct = direct_allowed && direct_possible(size,m)
                 if direct && resume_probe && output.file == 0 { open_checkpoint(mut output,job,identity,size) }
                 if !ensure_output(mut output,path,direct) { return .Storage }
+                let fine = fine_sections(size,history.best,setup_ms)
                 let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag, identity, size, setup_ms,
-                    initial_hint: hint, block_hint: block, count: chunks(size, width), path: journal_path(job) }
+                    initial_hint: hint, block_hint: block, fine, count: chunks(size, width,fine), path: journal_path(job) }
                 let result = multipart(mut wire, mut src, job, m, width)
                 // Some network volumes and filter drivers accept the initial
                 // open but reject aligned I/O. Reuse only recorded completions

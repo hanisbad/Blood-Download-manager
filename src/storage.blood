@@ -46,7 +46,7 @@ priv shareable extern service Disk {
 
 priv fn job_id() -> u64 needs { Disk } {
     let data = Vec.filled<u64>(2, 0)
-    if Disk.guid(mut data.items.slice_mut(0, 2)) != 0 { return std.perf.now_ns() }
+    if Disk.guid(mut data.items.slice_mut(0, 2)) != 0 || data[0] == 0 { return std.num.max(1u64,std.perf.now_ns()) }
     data[0]
 }
 

@@ -1,14 +1,17 @@
 """Set both transfer limits using the native menus, then check real transfers."""
 import ctypes as c
 from ctypes import wintypes as wt
+import hashlib
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 
+from large_compare import LargeFile, MIB, Origin as LargeOrigin, digest_for, pattern_bytes
 from transfers import BODY, Origin
-from windows import ROOT, choose, click, close, ctrl, enter, launch_folio as launch, row, text, u, wait, window
+from windows import ROOT, action, choose, click, close, ctrl, enter, launch_folio as launch, row, text, u, wait, window
 
 
 class ThreadInfo(c.Structure):
@@ -46,7 +49,64 @@ def settings():
     wait(lambda: text(214) == "Transfers" and "Speed limit" in text(222))
 
 
+class Gated(LargeFile):
+    def do_GET(self):
+        if self.headers.get("Range") != "bytes=0-":
+            return super().do_GET()
+        self.send_response(206)
+        self.send_header("ETag", '"large-pattern-v1"')
+        self.send_header("Content-Range", f"bytes 0-{self.server.size-1}/{self.server.size}")
+        self.send_header("Content-Length", str(self.server.size))
+        self.end_headers()
+        # Stop in the middle of a large read while the UI changes the limit.
+        for i in range(self.server.size // MIB):
+            if i == 17:
+                self.server.blocked.set()
+                assert self.server.release.wait(12)
+            self.wfile.write(pattern_bytes(i*MIB, MIB))
+
+
+def limit_in_flight(exe):
+    with LargeOrigin(64*MIB) as server, tempfile.TemporaryDirectory() as tmp:
+        server.RequestHandlerClass = Gated
+        server.blocked, server.release = threading.Event(), threading.Event()
+        home = Path(tmp)
+        queue = home / "queue.json"
+        job = dict(id=91, name="live.bin", url=server.url, folder=tmp, state="Paused")
+        queue.write_text(json.dumps(dict(folder=tmp, chosen=True, classic=False, limit=1, jobs=[job])))
+        proc = launch(exe,home)
+        try:
+            wait(lambda: "Paused" in row())
+            action()
+            wait(server.blocked.is_set)
+            settings()
+            select_option(222,1)
+            wait(lambda: json.loads(queue.read_text())["speed_kb"] == 250)
+            click(210)
+            wait(lambda: u.IsWindowVisible(ctrl(103)))
+            server.release.set()
+            # The pending unlimited read must not incur a new 30+ second debt.
+            wait(lambda: int(row().split("\t")[5]) > 270, 3)
+            action()
+            wait(lambda: "Paused" in row(), 2)
+            journal = json.loads((home/".blooddm-91.part.json").read_text())
+            assert journal["aligned"] and 17*MIB < sum(journal["written"]) < 28*MIB
+            settings()
+            select_option(222,0)
+            click(210)
+            wait(lambda: u.IsWindowVisible(ctrl(103)))
+            action()
+            wait(lambda: "Finished" in row(), 6)
+            with (home/"live.bin").open("rb") as f:
+                assert hashlib.file_digest(f,"sha256").hexdigest() == digest_for(server.size)
+            print("In-flight direct read, live 250 KB/s cap, pause, restart and SHA-256 passed.")
+        finally:
+            server.release.set()
+            close(proc)
+
+
 def main(exe):
+    limit_in_flight(exe)
     with Origin() as origin, tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         def saved():

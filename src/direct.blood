@@ -105,13 +105,30 @@ priv fn resumable_direct(j: Journal) -> bool {
     true
 }
 
+// A completed final write can extend EOF to the next sector until the pump
+// drains. Only that exact padding is recoverable, never arbitrary extra data.
+priv fn padded_tail(actual: u64, size: u64) -> bool {
+    actual > size && actual-size < 4096 && actual%4096 == 0
+}
+
+// Don't request a suffix if the staging file is already unusable. This
+// lightweight check is repeated under the exclusive handle before any write.
+priv fn matches_partial(path: str, j: Journal) -> bool needs { Disk } {
+    let file = Disk.open(wide(path),0x80,7,0,3,0x00200080,0)
+    if file == std.u64.MAX { return false }
+    defer Disk.close(file)
+    let actual = length(file)
+    actual == j.size || (padded_tail(actual,j.size) && resumable_direct(j))
+}
+
 priv fn open_checkpoint(mut output: OutputFile, job: Job, tag: str, size: u64) needs { Disk, std.sys.Fs } {
     let saved = try std.json.decode<Journal>(read_text(journal_path(job)))
     let .Ok(j) = move saved else { return }
     if !verified(j,job.id,tag,size) || !resumable_direct(j) { return }
     let file = Disk.open(wide(staging(job)),0xc0000000,0,0,3,0x60200080,0)
     if file == std.u64.MAX { return }
-    if length(file) != size { Disk.close(file)
+    let actual = length(file)
+    if actual != size && !padded_tail(actual,size) { Disk.close(file)
         return }
     output.file = file
     output.direct = true

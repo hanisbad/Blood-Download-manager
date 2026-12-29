@@ -199,9 +199,7 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
             continue
         } else if msg.window == w && msg.code == 0x8006 && !a.closing {
             let .Ok(version) = replies.try_recv() else { continue }
-            a.updates.checking = false
-            a.updates.latest = move version
-            a.updates.ready = true
+            record_release(mut a,move version)
         } else if msg.window == w && msg.code == 0x113 && (msg.a == 7 || msg.a == 8) && !a.closing {
             queue_command(mut a, msg.a, m)
         } else if msg.window == w && msg.code == 0x8004 && !a.closing {

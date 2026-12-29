@@ -91,7 +91,7 @@ test "speed and time use familiar units" {
 
 test "parts cover the whole file including the last uneven byte" {
     for size in [1u64, 525001, 25166141, 98765432101, std.u64.MAX] {
-        let n = chunks(size, 32)
+        let n = chunks(size, 32, false)
         assert n > 0 && n <= 1024 && n <= size
         assert boundary(size, n, 0) == 0
         assert boundary(size, n, n) == size
@@ -115,12 +115,21 @@ test "reject stale and out of bounds resume data" {
 
 
 test "check full and capped Content-Range before reusing response data" {
-    assert probe_size("bytes 0-1026/1027", 8192) == 1027
-    assert probe_size("bytes 0-8191/5000000", 8192) == 5000000
-    assert probe_size("bytes 0-0/5000000", 1) == 5000000
-    assert probe_size("bytes 1-8192/5000000", 8192) == 0
-    assert probe_size("bytes 0-1026/999", 8192) == 0
-    assert probe_size("bytes 0-0/*", 1) == 0
+    assert range_size("bytes 0-1026/1027", 0, std.u64.MAX) == 1027
+    assert range_size("bytes 0-8191/5000000", 0, 8192) == 5000000
+    assert range_size("bytes 0-0/5000000", 0, 1) == 5000000
+    assert range_size("bytes 1-8192/5000000", 0, 8192) == 0
+    assert range_size("bytes 0-1026/999", 0, 8192) == 0
+    assert range_size("bytes 0-0/*", 0, 1) == 0
+}
+
+test "validate a resumed range against the current representation length" {
+    assert range_size("bytes 4096-8191/12288", 4096, 8192) == 12288
+    assert range_size("bytes 4096-6143/6144", 4096, 8192) == 6144
+    assert range_size("bytes 4096-6143/8192", 4096, 8192) == 0
+    assert range_size("bytes 0-0/8192", 4096, 8192) == 0
+    assert range_size("bytes 4096-4095/4096", 4096, 8192) == 0
+    assert range_size("bytes 0-0/1", 0, 0) == 0
 }
 
 test "only official HTTPS data links can request host metadata" {
@@ -202,6 +211,58 @@ test "resume groups only contiguous missing sections and respects the origin sha
     assert gaps.pending[0].head == 8 && gaps.pending[0].end == 20
     assert gaps.pending[1].head == 20 && gaps.pending[1].end == 23
     assert gaps.pending[2].head == 24 && gaps.pending[2].end == 32
+}
+
+test "only a valid partial with a strong tag can seed a bounded range" {
+    let j = Journal { id: 91, tag: "\"strong\"", size: 33554432, written: [8388608,4096,0,4096], aligned: true }
+    let first = first_missing(j,91,1,1,0)
+    assert first.start == 8392704 && first.end == 25165824
+    assert first.tag == j.tag && first.size == j.size
+    assert first_missing(j,92,1,1,0).end == 0
+    assert !strong_tag("W/\"weak\"") && !strong_tag("\"two\"tags\"")
+    assert !strong_tag("\"line\r\nbreak\"") && !strong_tag("\"a b\"")
+    assert !strong_tag("Sat, 01 Jan 2000 00:00:00 GMT")
+    j.written[0] = 8388609
+    assert first_missing(j,91,8,1,0).end == 0
+    j.written = Vec.filled<u64>(4,0)
+    assert first_missing(j,91,8,1,0).end == 0
+    j.written = Vec.filled<u64>(4,8388608)
+    assert first_missing(j,91,8,1,0).end == 0
+    j.written[3] = 0
+    assert first_missing(j,91,8,1,0).requests == 1
+}
+
+test "only the exact final sector can be trimmed on restart" {
+    assert padded_tail(33558528,33554433)
+    assert !padded_tail(33558528,33554432)
+    assert !padded_tail(33558527,33554433)
+    assert !padded_tail(33554432,33554433)
+    assert !padded_tail(33562624,33554433)
+}
+
+test "deferred reads share one clock and a changed limit drops old debt" {
+    let clock = Pacer {}
+    assert read_size(250000,8388608) == 12500
+    assert read_size(0,8388608) == 8388608
+    assert reserve_time(mut clock,1000000,50000,1000000000) == 1050000000
+    assert reserve_time(mut clock,1000000,50000,1000000000) == 1100000000
+    assert reserve_time(mut clock,250000,12500,1000000000) == 1050000000
+    assert reserve_time(mut clock,0,12500,1000000000) == 1000000000
+}
+
+test "finer sections preserve large buffers and keep fast tails together" {
+    assert direct_capacity(134217728,0) == 4194304
+    assert direct_capacity(268435456,0) == 8388608
+    assert fine_sections(134217728,0,0) && !fine_sections(134217728,200000000,0)
+    assert !fine_sections(268435456,0,0) && fine_sections(268435456,8000000,0)
+    assert !fine_sections(1073741825,8000000,600)
+    assert chunks(134217728,8,true) == 32 && chunks(134217728,8,false) == 16
+    assert chunks(134217728,1,true) == 1
+    let plan = Ranges { live: [Span { head: 1, end: 3 },Span {}], split_live: true, split_floor: 2 }
+    assert !spare_work(plan) && !claim_span(mut plan,1)
+    plan.split_floor = 1
+    assert spare_work(plan) && claim_span(mut plan,1)
+    assert plan.live[0].end == 2 && plan.live[1].head == 2 && plan.live[1].end == 3
 }
 
 test "large reads allow for block size and setup before replacing a stalled request" {
