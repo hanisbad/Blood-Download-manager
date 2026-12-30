@@ -205,6 +205,7 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
         } else if msg.window == w && msg.code == 0x8004 && !a.closing {
             // A rejected browser handoff leaves the user's current work intact.
             if !accept_ticket(mut a,msg.a) { continue }
+            focus_handoff(a)
             dismiss_notice(a.view)
             a.view.bar = 0
             if desk(a.view) { layout(a.view) }
@@ -247,9 +248,10 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
             }
             if Win.remove_prop(w,wide("ScaleChanged")) != 0 {
                 rescale_view(mut a.view)
-                let _ = Win.redraw(w,client(w),0,0x85)
             }
-            layout(a.view)
+            // Maximize, restore and snap can preserve pixels from the old
+            // frame. Repaint every child after its final bounds are known.
+            if Win.minimized(w) == 0 { resize_view(a.view) }
         } else {
             if msg.code == 0x200 && (a.view.dragging != 0 || (msg.window == w && Win.prop(w,wide("FrameDrag")) != 0)) {
                 latest_move(mut msg)
@@ -316,10 +318,18 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     let w = Win.create(0, wide(class_name), wide("Blood Download Manager"), 0x820f0000,
         start.left,start.top,start.right-start.left,start.bottom-start.top,0,0,instance,0)
     if w == 0 { return 3 }
+    notify_host("Local\\$class_name.Ready")
     Win.set_dpi(fit_dpi(Win.window_dpi(w),area))
     set_language(w,initial_language(root))
     let view = create_view(w, compact, lib)
     let a = App { lib, root, file: path, view, save_failed: load_failed, load_failed }
+    // The host can post as soon as the window exists. Save a waiting
+    // handoff before painting the empty view or starting worker threads.
+    // Later arrivals follow the same ticket protocol in loop_ui.
+    let first = Message {}
+    let handed_off = compact && Win.peek(mut first,w,0x8004,0x8004,0) != 0 &&
+        first.code == 0x8004 && Win.peek(mut first,w,0x8004,0x8004,1) != 0 &&
+        accept_ticket(mut a,first.a)
     let m = Vec.new_linear<std.sync.Shared<Work>>()
     layout(a.view)
     refresh(mut a, m)
@@ -328,7 +338,8 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     let _ = Win.dwm(w, 34, Count { value: 0xfffffffe }, 4)
     Win.place(w, 0, 0, 0, 0, 0, if compact { 0x53 } else { 0x43 })
     if a.lib.pinned { pin_window(w, true) }
-    if a.view.prompt != 0 { raise_save(w) }
+    if handed_off { focus_handoff(a) }
+    else if a.view.prompt != 0 { raise_save(w) }
     else if desk(a.view) { Win.focus(w) }
     else { Win.focus(Win.ctrl(w, if !a.lib.chosen { 203 } else { 103 })) }
     Win.update(w)

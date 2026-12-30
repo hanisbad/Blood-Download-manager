@@ -1,7 +1,6 @@
 const firefox = !!globalThis.browser?.menus;
 const api = firefox ? browser : chrome;
 const browserName = firefox ? 'Firefox' : 'Chrome';
-const host = 'org.blooddm.bridge';
 const toggle = document.getElementById('enabled');
 const video = document.getElementById('videoEnabled');
 const connection = document.getElementById('link');
@@ -154,7 +153,7 @@ function offline() {
   openQueue.hidden = true;
 }
 
-api.runtime.sendNativeMessage(host, { op: 'ping' }).then(reply => {
+bloodDM('ping').then(reply => {
   if (!reply?.accepted) return offline();
   if (reply.language) {
     localize(reply.language);
@@ -171,7 +170,7 @@ api.runtime.sendNativeMessage(host, { op: 'ping' }).then(reply => {
 openQueue.onclick = async () => {
   openQueue.disabled = true;
   try {
-    const reply = await api.runtime.sendNativeMessage(host, { op: 'show' });
+    const reply = await bloodDM('show');
     if (!reply?.accepted) offline();
   } catch { offline(); }
   finally { openQueue.disabled = false; }

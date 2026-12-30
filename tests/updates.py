@@ -3,14 +3,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
 import tempfile
 
-from windows import ROOT, click, close, command, ctrl, launch, text, u, wait, window
+from windows import ROOT, click, close, command, copy_workspace, ctrl, launch, text, u, wait, window
 
 
 def check(exe):
@@ -66,7 +65,7 @@ def fixture():
     with ThreadingHTTPServer(("127.0.0.1", 0), Release) as api, tempfile.TemporaryDirectory() as tmp:
         api.calls = 0
         home = Path(tmp)
-        src = shutil.copytree(ROOT / "src", home / "src")
+        src = copy_workspace(home)
         module = src / "updates.blood"
         source = module.read_text("utf8")
         github = 'secure: true, host: "api.github.com", port: 443,'
@@ -74,7 +73,7 @@ def fixture():
         local = f'secure: false, host: "127.0.0.1", port: {api.server_port},'
         module.write_text(source.replace(github, local), "utf8")
         exe = home / "Test.exe"
-        subprocess.run(["blood", "build", "-o", exe], cwd=src, check=True)
+        subprocess.run(["blood", "build", "blooddm.main", "-o", exe], cwd=src, check=True)
         (home / "queue.json").write_text(json.dumps(dict(folder=tmp, chosen=True, jobs=[])))
         threading.Thread(target=api.serve_forever, daemon=True).start()
         proc = launch(exe, home)

@@ -60,7 +60,7 @@ def main():
         portable = verify_files(distro, False)
         source = verify_files(src, True)
         assert portable - source == BINS
-        assert {"src/package.blood", "src/main.blood", "src/blood-lint.json", "src/ui_scale.c",
+        assert {"src/package.blood", "src/main.blood", "blood-lint.json", "src/ui_scale.c",
                 "build.ps1", "installer/setup.nsi", "installer/build.ps1", "installer/test.ps1",
                 "tests/release.py", "tests/controlled.ps1", "src/assets/blooddm.ico",
                 "src/assets/red.ico", "src/assets/mark-red.svg", "src/assets/courier.svg", "src/assets/cat.svg",
@@ -69,8 +69,9 @@ def main():
                 "locales/generate.mjs", "locales/browser.json"} <= source
         assert 'fn app_version() -> str { "' + VERSION + '" }' in src.read("src/updates.blood").decode()
         assert "src/file_drag.c" in source
-        assert not list(ROOT.glob("*.blood")), "Blood sources belong in src/"
-        modules = {p.relative_to(ROOT).as_posix() for p in (ROOT / "src").rglob("*.blood")}
+        modules = {"workspace.blood"} | {p.relative_to(ROOT).as_posix()
+            for folder in ("src", "vendor/bloodbridge") for p in (ROOT / folder).rglob("*.blood")}
+        assert "notices/BloodBridge.txt" in portable
         assert {name for name in source if name.endswith(".blood")} == modules
         assert "AGENTS.md" not in source
         assert {"LICENSE", "README.md", "docs/verification.md", "docs/browser-install.html",
@@ -89,7 +90,7 @@ def main():
             assert manifest["version"] == VERSION
             files = set(manifest["icons"].values())
             files.update(["manifest.json", manifest["action"]["default_popup"], "worker.js", "popup.js",
-                          "messages.js", "wordmark.svg", "red16.png", "red32.png"])
+                          "messages.js", "bloodbridge.js", "wordmark.svg", "red16.png", "red32.png"])
             for mark in ("icon16.png", "icon32.png", "red16.png", "red32.png", "wordmark.svg"):
                 assert distro.read(browser + "/" + mark) == src.read("src/assets/" + mark)
             assert {f"{browser}/{item}" for item in files} <= portable

@@ -2,11 +2,21 @@
 import ctypes as c
 from ctypes import wintypes as wt
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def copy_workspace(home):
+    shutil.copy2(ROOT / "workspace.blood", home)
+    shutil.copy2(ROOT / "blood-lint.json", home)
+    shutil.copytree(ROOT / "vendor/bloodbridge", home / "vendor/bloodbridge")
+    return shutil.copytree(ROOT / "src", home / "src")
+
+
 u = c.WinDLL("user32", use_last_error=True)
 g = c.WinDLL("gdi32", use_last_error=True)
 u.SetProcessDPIAware()

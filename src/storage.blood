@@ -12,6 +12,7 @@ priv struct Offset {
 priv shareable extern service Disk {
     fn peer(op: u32, mut io: PeerState, @ptr source: [u16], @ptr stage: [u16], @ptr dest: [u16], @ptr expected: [u16], @ptr mut name: [u16], @ptr mut id: [u16]) -> u32 = "bdm_peer"
     fn new_event(sa: u64, manual: i32, state: i32, name: u64) -> u64 = "CreateEventW"
+    fn open_event(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenEventW"
     fn signal_event(event: u64) -> i32 = "SetEvent"
     fn wait_event(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
     fn read_pages(file: u64, addr: u64, n: u32, unused: u64, mut at: Offset) -> i32 = "ReadFile"

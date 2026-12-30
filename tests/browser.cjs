@@ -31,7 +31,7 @@ async function test() {
       assert(bytes.readUInt32BE(20) >= Math.ceil(bottom), 'Cropped popup '+name);
     };
     console.log('Browser', context.browser().version(), 'extension', popup.url());
-    const ping = await popup.evaluate(() => chrome.runtime.sendNativeMessage('org.blooddm.bridge', { op: 'ping' }));
+    const ping = await popup.evaluate(() => bloodDM('ping'));
     assert(ping.accepted && ping.neutral);
     await popup.getByText('Desktop app connected').waitFor({timeout:5000});
     const currentMark = () => popup.locator('#brand').evaluate(el => getComputedStyle(el,'::before').backgroundImage);

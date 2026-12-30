@@ -27,6 +27,48 @@ def send(exe, home, payload):
     return reply(exe, home, payload)["accepted"]
 
 
+def sessions(exe):
+    def frame(op, key, payload):
+        body = json.dumps(dict(v=1, op=op, id=key, idempotency_key=key, payload=payload)).encode()
+        return pack("<I", len(body)) + body
+
+    hello = frame("bridge.session", "hello", {})
+    requests = (hello + frame("ping", "one", {}) +
+                frame("download", "bad", {"url": "file:///x", "size": 0, "name": "x"}) +
+                frame("download", "extra", {"url": "file:///x", "size": 0, "name": "x", "path": "x"}) +
+                frame("ping", "two", {}))
+    with tempfile.TemporaryDirectory() as home:
+        def run(args, data):
+            return subprocess.run([exe, *args], env=dict(os.environ, BLOOD_DM_HOME=home),
+                                  input=data, capture_output=True, timeout=10)
+
+        for args in ([EXTENSION, "--parent-window=0"], [str(Path(home)/"firefox-host.json"), "blooddm@example.invalid"]):
+            proc = run(args, requests)
+            assert proc.returncode == 0, proc.stderr
+            data = proc.stdout
+            replies = []
+            while data:
+                size, = unpack("<I", data[:4])
+                assert 0 < size <= len(data)-4
+                replies.append(json.loads(data[4:4+size]))
+                data = data[4+size:]
+            assert [r["id"] for r in replies] == ["hello", "one", "bad", "extra", "two"]
+            assert all(r["receipt"]["key"] == r["id"] for r in replies)
+            assert replies[0]["data"]["host"] == "org.blooddm.bridge"
+            assert replies[0]["data"]["session"] == 1
+            assert replies[1]["data"]["accepted"] and replies[1]["data"] == replies[4]["data"]
+            assert replies[2]["data"]["accepted"] is False
+            assert replies[3]["error"]["code"] == "bad_payload"
+            assert run(args, hello + pack("<I", 65537)).returncode != 0
+            invalid = frame("ping", "bad", {}).replace(b'"v": 1', b'"v": 2')
+            rejected = run(args, invalid)
+            assert rejected.returncode != 0 and not rejected.stdout
+        for args in ([EXTENSION, "--parent-window=x"], ["firefox-host.json", "other@example.invalid"]):
+            assert run(args, hello).returncode != 0
+        assert not window()
+        print("BloodBridge session negotiation, ID correlation, rejection and caller checks passed")
+
+
 def rejected_queue(exe):
     # Make an atomic replacement impossible, while leaving incoming tickets
     # writable. A declined browser download must stay in the browser.
@@ -80,6 +122,7 @@ def unknown_length(exe):
 
 def main(exe):
     assert not window()
+    sessions(exe)
     rejected_queue(exe)
     unknown_length(exe)
     with Origin() as server, tempfile.TemporaryDirectory() as tmp:

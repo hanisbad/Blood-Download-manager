@@ -1,19 +1,18 @@
 """Exercise both sides of the native-message timeout in an isolated build."""
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
 from host import reply
 from transfers import Origin
-from windows import ROOT, close, launch
+from windows import close, copy_workspace, launch
 
 
 def fixture():
     with tempfile.TemporaryDirectory() as tmp, Origin() as server:
         home = Path(tmp)
-        src = shutil.copytree(ROOT / "src", home / "src")
+        src = copy_workspace(home)
         bridge = src / "bridge.blood"
         code = bridge.read_text("utf8")
         # Shorten the host deadline and delay the desktop in three places.
@@ -35,7 +34,7 @@ def fixture():
             code = code.replace(original, replacement)
         bridge.write_text(code, "utf8")
         exe = home / "Slow.exe"
-        subprocess.run(["blood", "build", "-o", exe], cwd=src, check=True)
+        subprocess.run(["blood", "build", "blooddm.main", "-o", exe], cwd=src, check=True)
         for name in ("before.bin", "during.bin", "after.bin", "lost.bin"):
             # Each handoff starts with an empty queue. Closing the desktop
             # drains delayed messages without a timer or a dialog click.

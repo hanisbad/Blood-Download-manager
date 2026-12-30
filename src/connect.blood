@@ -1,5 +1,9 @@
 namespace blooddm
 
+priv fn browser_identity() -> bridge.Host {
+    bridge.Host { name: "org.blooddm.bridge", chromium: "macpeeljecjfhgmoalgpfckgnjemkdfb", firefox: "blooddm@example.invalid" }
+}
+
 // The unpacked extension has a stable public key. Only its exact origin is
 // allowed to create a pipe to this host. Registration is per Windows user.
 priv extern service Registry {

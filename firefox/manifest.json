@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "Blood Download Manager",
   "description": "Send direct downloads to Blood Download Manager.",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "browser_specific_settings": { "gecko": { "id": "blooddm@example.invalid", "data_collection_permissions": { "required": ["none"] } } },
   "permissions": ["downloads", "nativeMessaging", "storage", "menus"],
-  "background": { "scripts": ["messages.js", "worker.js"] },
+  "background": { "scripts": ["messages.js", "bloodbridge.js", "worker.js"] },
   "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
   "action": { "default_title": "Blood Download Manager", "default_popup": "popup.html", "default_icon": { "16": "icon16.png", "32": "icon32.png" } }
 }

@@ -13,6 +13,10 @@ function event() {
   const listeners = [];
   return {
     addListener: fn => listeners.push(fn),
+    removeListener(fn) {
+      const i = listeners.indexOf(fn);
+      if (i >= 0) listeners.splice(i, 1);
+    },
     emit: (...args) => Promise.all(listeners.map(fn => fn(...args)))
   };
 }
@@ -43,8 +47,37 @@ function fixture(browser, overrides = {}) {
   const runtime = {
     onInstalled: event(), onStartup: event(),
     reply: { accepted: true, dark: false, neutral: false },
+    sessions: 0, legacy: 0,
+    connectNative(host) {
+      assert.equal(host, 'org.blooddm.bridge');
+      const onMessage = event(), onDisconnect = event();
+      const decode = vm.runInContext('JSON.parse', this.context);
+      return {
+        onMessage, onDisconnect, disconnect() {},
+        postMessage(request) {
+          assert.equal(request.v, 1);
+          const { op, payload, id, idempotency_key } = request;
+          const hello = op === 'bridge.session';
+          if (hello) {
+            runtime.sessions++;
+            if (runtime.oldHost) return queueMicrotask(() => onMessage.emit({ accepted: false }));
+          } else {
+            messages.push(structuredClone({ op, ...payload }));
+            if (!runtime.reply) return queueMicrotask(() => onDisconnect.emit());
+          }
+          const data = hello ? { host, session: 1 } : runtime.reply;
+          const respond = () => onMessage.emit(decode(JSON.stringify({
+            v: 1, id, receipt: { key: idempotency_key }, ok: true, replayed: false, data
+          })));
+          if (hello && runtime.holdHello) runtime.releaseHello = respond;
+          else if (!hello && runtime.pending) runtime.pending.push(respond);
+          else queueMicrotask(respond);
+        }
+      };
+    },
     async sendNativeMessage(host, message) {
       assert.equal(host, 'org.blooddm.bridge');
+      runtime.legacy++;
       messages.push(structuredClone(message));
       if (!this.reply) throw Error('Offline');
       return this.reply;
@@ -87,10 +120,22 @@ function fixture(browser, overrides = {}) {
   const api = { runtime, downloads, storage, action, [firefox ? 'menus' : 'contextMenus']: menus };
   const globals = {
     [firefox ? 'browser' : 'chrome']: api, URL, console, AbortController, setTimeout, clearTimeout,
-    performance, ...overrides
+    performance, crypto, TextEncoder, TextDecoder, queueMicrotask, ...overrides
   };
-  const script = name => read(browser, "messages.js") + "\n" + read(browser, name);
-  vm.runInNewContext(script('worker.js'), globals);
+  function load(name, extra = {}) {
+    const context = vm.createContext({
+      ...globals, ...extra, performance, clearTimeout,
+      setTimeout: (fn, ms) => setTimeout(fn, ms).unref()
+    });
+    const local = Object.create(runtime);
+    local.context = context;
+    context[firefox ? 'browser' : 'chrome'] = { ...api, runtime: local };
+    vm.runInContext(read(browser, 'bloodbridge.js'), context);
+    Object.assign(context, overrides);
+    vm.runInContext(read(browser, 'messages.js') + '\n' + read(browser, name), context);
+    if (name === 'worker.js') runtime.call = vm.runInContext('bloodDM', context);
+  }
+  load('worker.js');
   async function popup() {
     // Use the actual IDs and disabled attributes so missing controls fail here.
     const markup = read(browser, 'popup.html');
@@ -106,8 +151,8 @@ function fixture(browser, overrides = {}) {
       documentElement: { dataset: {} },
       getElementById: id => elements[id]
     };
-    vm.runInNewContext(script('popup.js'), {
-      ...globals, document, Image: class {}, matchMedia: () => ({ matches: false })
+    load('popup.js', {
+      document, Image: class {}, matchMedia: () => ({ matches: false })
     });
     await tick();
     return { ...elements, root: document.documentElement };
@@ -116,10 +161,66 @@ function fixture(browser, overrides = {}) {
 }
 
 test('unpacked extensions keep the same popup and handoff logic', () => {
-  for (const file of ['popup.html', 'popup.js', 'worker.js', 'messages.js']) {
+  for (const file of ['popup.html', 'popup.js', 'worker.js', 'messages.js', 'bloodbridge.js']) {
     assert.equal(read('chrome', file), read('firefox', file), file);
   }
 });
+
+for (const browser of ['chrome', 'firefox']) {
+  test(browser + ' grows on demand and reuses at most four hosts across bursts', async () => {
+    const f = fixture(browser);
+    assert.equal(f.runtime.sessions, 0);
+    f.runtime.pending = [];
+    const blocked = Array.from({ length: 4 }, () => f.runtime.call('ping'));
+    await tick();
+    assert.equal(f.runtime.pending.length, 4);
+    assert.equal(f.runtime.sessions, 4);
+    for (const respond of f.runtime.pending) respond();
+    delete f.runtime.pending;
+    await Promise.all(blocked);
+    for (const width of [1, 4, 8, 4]) {
+      const replies = await Promise.all(Array.from({ length: width }, () => f.runtime.call('ping')));
+      assert.ok(replies.every(reply => reply.accepted));
+      assert.equal(f.runtime.sessions, 4);
+    }
+    assert.equal(f.messages.length, 21);
+  });
+
+  test(browser + ' lets a warm host drain a burst while another starts', async () => {
+    const f = fixture(browser);
+    await f.runtime.call('ping');
+    f.runtime.holdHello = true;
+    const burst = Array.from({ length: 4 }, () => f.runtime.call('ping'));
+    await tick();
+    assert.equal(f.messages.length, 5);
+    assert.equal(f.runtime.sessions, 2);
+    f.runtime.releaseHello();
+    await Promise.all(burst);
+    await tick();
+    assert.equal(f.messages.length, 5);
+  });
+
+  test(browser + ' reuses BloodBridge and never replays after a lost reply', async () => {
+    const f = fixture(browser);
+    assert.deepEqual(await f.download(), ['pause', 'cancel']);
+    f.runtime.reply = null;
+    assert.deepEqual(await f.download(), ['pause', 'resume']);
+    assert.equal(f.runtime.sessions, 1);
+    assert.equal(f.runtime.legacy, 0);
+    assert.equal(f.messages.length, 2);
+    f.runtime.reply = { accepted: true };
+    assert.deepEqual(await f.download(), ['pause', 'cancel']);
+    assert.equal(f.runtime.sessions, 2);
+  });
+
+  test(browser + ' sends one flat handoff to a pre-BloodBridge host', async () => {
+    const f = fixture(browser);
+    f.runtime.oldHost = true;
+    assert.deepEqual(await f.download(), ['pause', 'cancel']);
+    assert.equal(f.runtime.legacy, 1);
+    assert.equal(f.messages.length, 1);
+  });
+}
 
 test('Firefox waits for partial data and leaves completed transfers alone', async () => {
   const f = fixture('firefox');
@@ -135,7 +236,11 @@ test('Firefox checks immediately, backs off and stops after one second or a stat
   const searches = [];
   const f = fixture('firefox', {
     performance: { now: () => now },
-    setTimeout(resolve, delay) { now += delay; resolve(); }
+    setTimeout(resolve, delay) {
+      if (delay > 1000) return setTimeout(resolve, delay).unref();
+      now += delay;
+      resolve();
+    }
   });
   const search = f.downloads.search.bind(f.downloads);
   f.downloads.search = async query => {
@@ -173,7 +278,11 @@ test('Chrome overlaps the local icon lookup with pause and search using one time
       signal = options.signal;
       return new Promise(() => {});
     },
-    setTimeout(callback, ms) { events.push(ms); expire = callback; },
+    setTimeout(callback, ms) {
+      if (ms > 1000) return setTimeout(callback, ms).unref();
+      events.push(ms);
+      expire = callback;
+    },
     clearTimeout() {}
   });
   f.runtime.getURL = path => 'chrome-extension://test' + path;
@@ -184,6 +293,7 @@ test('Chrome overlaps the local icon lookup with pause and search using one time
   const pending = f.download({ referrer });
   await tick();
   assert.deepEqual(events, ['fetch', 100, 'pause', 'search']);
+  assert.equal(f.runtime.sessions, 1);
   assert.equal(endpoint.protocol, 'chrome-extension:');
   assert.equal(endpoint.pathname, '/_favicon/');
   assert.equal(endpoint.searchParams.get('pageUrl'), referrer);

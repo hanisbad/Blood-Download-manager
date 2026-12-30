@@ -23,7 +23,7 @@ try {
                 & blood $action
                 if ($LASTEXITCODE) { throw "blood $action failed" }
             }
-            & blood build -o "$PSScriptRoot\dist\BloodDM.exe"
+            & blood build blooddm.main -o "$PSScriptRoot\dist\BloodDM.exe"
             if ($LASTEXITCODE) { throw 'blood build failed' }
         } finally { Pop-Location }
 
@@ -56,7 +56,10 @@ try {
     }
     $assets += Get-ChildItem -File -LiteralPath locales -Filter '*.json' | Where-Object Name -notin 'browser.json','guide.json' | ForEach-Object { "locales/$($_.Name)" }
     foreach ($file in $assets) { Copy-Item -LiteralPath $file -Destination "dist/$file" -Force }
-    $code = @('.gitignore','.gitattributes','PRODUCT.md','DESIGN.md','build.ps1','src/blood-lint.json','src/ui_scale.c','src/file_drag.c')
+    $code = @('.gitignore','.gitattributes','PRODUCT.md','DESIGN.md','build.ps1','blood-lint.json','src/ui_scale.c','src/file_drag.c')
+    $code += 'workspace.blood'
+    $code += Get-ChildItem -LiteralPath vendor/bloodbridge -File -Filter *.blood | ForEach-Object { "vendor/bloodbridge/$($_.Name)" }
+    $code += @('vendor/bloodbridge/adapter.js','vendor/bloodbridge/bundle.mjs','vendor/bloodbridge/README.md')
     $code += Get-ChildItem -LiteralPath src -File -Filter *.blood | ForEach-Object { "src/$($_.Name)" }
     $code += @('locales/generate.mjs','locales/guides.mjs','locales/README.md','locales/browser.json','locales/guide.json')
     foreach ($folder in 'src/assets','tests','src/peer','installer') {

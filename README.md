@@ -128,7 +128,7 @@ The [default and uncapped logs](docs/defaults.json) and [four-response log](docs
 
 ## Get started
 
-1. Run [BloodDM-0.6.3-setup-x64.exe](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.3/BloodDM-0.6.3-setup-x64.exe) or extract [BloodDM-0.6.3-windows-x64.zip](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.3/BloodDM-0.6.3-windows-x64.zip) to a permanent folder and open `BloodDM.exe`. The beta is unsigned. Compare the file with [SHA256SUMS](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.3/SHA256SUMS) before installing. If Windows reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+1. Run [BloodDM-0.6.4-setup-x64.exe](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.4/BloodDM-0.6.4-setup-x64.exe) or extract [BloodDM-0.6.4-windows-x64.zip](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.4/BloodDM-0.6.4-windows-x64.zip) to a permanent folder and open `BloodDM.exe`. The beta is unsigned. Compare the file with [SHA256SUMS](https://github.com/hanisbad/Blood-Download-manager/releases/download/v0.6.4/SHA256SUMS) before installing. If Windows reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 2. Choose a language, then click a layout preview. The [Blood preview](docs/setup-blood.png) is the default and uses the red drop. The [Neutral preview](docs/setup-layout.png) switches both previews to the cat. On upgrade, you can keep your current layout and theme independently.
 3. Select Chrome, Firefox, both or neither. To finish connecting a browser, follow the [illustrated offline guide](docs/browser-install.html) or [text instructions](docs/browser-install.md). When opening the portable app for the first time, choose **Keep it neutral** or **Show blood visuals**.
 4. In Classic choose **Add URL**. In Modern use the paste bar. Paste a direct HTTP or HTTPS link and press **Enter**. In **Download File Info**, edit **Save As** or select **Browse…**. Expand **Details** to see the URL, change the category or add a description. **Start Download** begins the transfer. **Download Later** keeps it paused until you resume it. **Cancel** discards the request.
@@ -183,7 +183,9 @@ See the [download comparisons](#blooddm-vs-idm-and-mdm) for measured times and t
 
 ## Build and test
 
-The Blood package lives in `src/`. Its entry point is `src/main.blood`. The optional C++ torrent module lives in `src/peer/`. Python is used for tests and artwork generation. You can run the app without Python.
+The Blood workspace contains the desktop package in `src/` and the [BloodBridge 0.8.0](https://github.com/hanisbad/BloodBridge/releases/tag/v0.8.0) native messaging library in `vendor/bloodbridge/`. The desktop entry point is `src/main.blood`. The optional C++ torrent module lives in `src/peer/`. Python is used for tests and artwork generation. You can run the app without Python.
+
+Chrome and Firefox connect directly to `BloodDM.exe`. Their bundled BloodBridge client starts a connection when a download qualifies, reuses up to four connections for overlapping downloads and releases each one after 15 idle seconds. The desktop acknowledges a handoff after saving the queue. Older extensions can still send their original single request. The integration needs no separate host installation or listening socket.
 
 Run the following commands from the repository root. For individual `blood check`, `blood test` or `blood lint` commands, switch to `src/` first.
 

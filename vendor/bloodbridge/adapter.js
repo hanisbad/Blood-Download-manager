@@ -1,0 +1,74 @@
+const host = 'org.blooddm.bridge'
+// Each host probes one URL at a time. Let an idle host take the oldest
+// unsent request while another host is starting, up to four hosts.
+const ports = []
+const waiting = []
+let opening = false
+
+function idlePort() {
+  const idle = ports.find(port => !port.busy)
+  if (idle || ports.length === 4) return idle
+  const client = connect(host, { batch: false, maxInFlight: 1, timeoutMs: 60000 })
+  const port = { client, busy: false }
+  ports.push(port)
+  return port
+}
+
+function dispatch() {
+  while (waiting.length) {
+    const warm = ports.find(port => !port.busy && port.client.connected)
+    if (warm) {
+      warm.busy = true
+      waiting.shift().resolve(warm)
+      continue
+    }
+    if (opening) return
+    const next = idlePort()
+    if (!next) return
+    opening = true
+    next.client.ready().catch(error => waiting.shift()?.reject(error)).finally(() => {
+      opening = false
+      dispatch()
+    })
+    return
+  }
+}
+
+async function call(op, payload = {}) {
+  if (waiting.length >= 64) throw new Error('BloodDM queue full')
+  const request = Promise.withResolvers()
+  waiting.push(request)
+  dispatch()
+  const timer = setTimeout(() => {
+    const index = waiting.indexOf(request)
+    if (index < 0) return
+    waiting.splice(index, 1)
+    request.reject(new Error('BloodDM handoff timed out before dispatch'))
+  }, 60000)
+  let port
+  try {
+    port = await request.promise
+    const reply = await port.client.call(op, payload)
+    return reply.data
+  } catch (error) {
+    // Older BloodDM builds answer the capability probe with a flat rejection.
+    // Never repeat a command that might already have reached the queue.
+    if (error.code !== 'UNSUPPORTED_SESSION' || error.ambiguous) throw error
+    const runtime = globalThis.browser?.runtime ?? chrome.runtime
+    return runtime.sendNativeMessage(host, { op, ...payload })
+  } finally {
+    clearTimeout(timer)
+    if (port) {
+      port.busy = false
+      dispatch()
+    }
+  }
+}
+
+// Negotiate during icon lookup. Only call() sends the checked download.
+call.prepare = () => {
+  if (!opening && !ports.some(port => !port.busy && port.client.connected)) {
+    idlePort()?.client.ready().catch(() => {})
+  }
+}
+return call

@@ -11,6 +11,8 @@ from windows import ROOT, close, command, ctrl, g, launch, row, u, wait, window
 
 g.GetPixel.argtypes = [wt.HDC, wt.INT, wt.INT]
 g.GetPixel.restype = wt.DWORD
+g.SetPixel.argtypes = [wt.HDC, wt.INT, wt.INT, wt.DWORD]
+g.SetPixel.restype = wt.DWORD
 
 
 def pixel(hwnd, x, y):
@@ -20,6 +22,26 @@ def pixel(hwnd, x, y):
         return g.GetPixel(dc, x, y)
     finally:
         u.ReleaseDC(hwnd, dc)
+
+
+def check_resize_paint(w, grid, height):
+    # Mark empty grid space that SetWindowPos can preserve at the old size.
+    # Read the actual surface without forcing a repaint via PrintWindow.
+    y = 6 * height + 3
+    def mark():
+        dc = u.GetWindowDC(grid)
+        try:
+            assert g.SetPixel(dc, 31, y, 0xff00ff) == 0xff00ff
+        finally:
+            u.ReleaseDC(grid, dc)
+        return pixel(grid, 31, y) == 0xff00ff
+
+    for zoom in (True, False):
+        # The initial layout may still be painting when the grid first appears.
+        wait(mark)
+        command(166)
+        wait(lambda: bool(u.IsZoomed(w)) == zoom)
+        wait(lambda: pixel(grid, 31, y) == pixel(grid, 32, y) != 0xffffffff)
 
 
 def check(exe, classic):
@@ -40,6 +62,8 @@ def check(exe, classic):
             grid = ctrl(121)
             height = u.SendMessageW(grid, 0x1a1, 0, 0)
             w = window()
+            if classic:
+                check_resize_paint(w, grid, height)
             x, y, right, bottom = bounds(w)
             width, frame_height = right-x, bottom-y
 
@@ -53,7 +77,8 @@ def check(exe, classic):
                 return pixel(grid, 12, (index+1)*height-1)
 
             select(1)
-            wait(lambda: line(1) != line(0))
+            # Selection state can change before the previous outline is erased.
+            wait(lambda: line(1) != line(0) == line(2) != 0xffffffff)
             focus, normal = line(1), line(0)
             assert 0xffffffff not in (focus, normal)
 

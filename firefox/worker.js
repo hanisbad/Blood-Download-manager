@@ -1,10 +1,9 @@
 // Both unpacked extensions ship this file. No page scripts or cookie access.
-if (typeof importScripts === 'function' && typeof messages === 'undefined') importScripts('messages.js');
+if (typeof importScripts === 'function' && typeof messages === 'undefined') importScripts('messages.js', 'bloodbridge.js');
 const firefox = !!globalThis.browser?.menus;
 const api = firefox ? browser : chrome;
 const browserName = firefox ? 'Firefox' : 'Chrome';
 const menus = firefox ? api.menus : api.contextMenus;
-const HOST = 'org.blooddm.bridge';
 const MENU = 'send-to-blood';
 const VIDEO_MENU = 'send-video-to-blood';
 const VIDEO = /\.(?:mp4|m4v|webm|mkv|mov|avi|wmv|flv|mpeg|mpg|3gp|ogv)$/i;
@@ -83,9 +82,9 @@ function startIcon(url, referrer) {
 }
 
 async function send(url, name, size, favicon) {
-  const message = { op: 'download', url, name, size };
+  const message = { url, name, size };
   if (favicon) message.favicon = favicon;
-  const answer = await api.runtime.sendNativeMessage(HOST, message);
+  const answer = await bloodDM('download', message);
   return answer?.accepted === true;
 }
 
@@ -133,6 +132,7 @@ async function handoff(item) {
     }
   }
 
+  bloodDM.prepare();
   const icon = startIcon(item.finalUrl || item.url, item.referrer);
   let paused = false;
   try {
@@ -211,6 +211,7 @@ menus.onClicked.addListener(async (info, tab) => {
   if (video && !(await api.storage.local.get({ videoEnabled: false })).videoEnabled) return;
   const url = video ? info.srcUrl : info.linkUrl;
   if (!direct(url)) return status('directOnly', false);
+  bloodDM.prepare();
   const favicon = await startIcon(url, info.pageUrl)?.result;
   const ok = await send(url, '', 0, favicon).catch(() => false);
   await status(ok ? 'sent' : 'sendFailed', ok);
