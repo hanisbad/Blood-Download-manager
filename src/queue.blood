@@ -88,60 +88,6 @@ priv fn persist(mut a: App) needs { std.sys.Fs } {
     a.save_failed = !save_text(a.file, std.json.encode(a.lib))
 }
 
-// All names in one submission or folder confirmation share this index.
-// Pending tickets reserve nothing until their actual folder is chosen.
-priv struct Reservations {
-    folder: str = ""
-    busy: Set<str> = Set.new<str>()
-    suffix: Map<str,u64> = Map.new<str,u64>()
-}
-
-priv fn available_name(mut names: Reservations, lib: Library, folder: str, original: str) -> str needs { Disk } {
-    if names.folder != folder {
-        names = Reservations { folder: folder.clone() }
-        for job in lib.jobs {
-            if job.state != "Choose folder" && job.state != "Finished" && job.folder == folder {
-                let _ = names.busy.insert(std.text.ascii_lower_str(job.name))
-            }
-        }
-    }
-    // Repeated URLs often suggest the same name. Continue from the last
-    // suffix, checking both the batch and the actual filesystem each time.
-    let base = std.text.ascii_lower_str(original)
-    let first = names.suffix.get(base) ?? 0
-    for n in first..10000 {
-        let candidate = numbered(original,n)
-        let key = std.text.ascii_lower_str(candidate)
-        if names.busy.contains(key) || exists(local_path(folder,candidate)) { continue }
-        let _ = names.busy.insert(move key)
-        names.suffix.insert(move base,n+1)
-        return candidate
-    }
-    ""
-}
-
-priv fn directory(folder: str) -> bool needs { Disk } {
-    if folder.is_empty() { return false }
-    let attrs = Disk.attributes(wide(folder))
-    attrs != std.u32.MAX && attrs & 16 != 0
-}
-
-priv fn prepare_link(mut a: App, url: str, suggested: str, id: u64) -> Option<Job> needs { Disk } {
-    let .Some(ep) = endpoint(url) else { return .None }
-    let original = if suggested.is_empty() { suggested_name(ep.path) } else { sanitize_name(suggested) }
-    let names = Reservations {}
-    prepare_job(mut a,url,original,id,mut names)
-}
-
-priv fn prepare_job(mut a: App, url: str, original: str, id: u64, mut names: Reservations) -> Option<Job> needs { Disk } {
-    if names.folder.is_empty() && !directory(a.session_folder) { a.session_folder = "" }
-    let ask = a.session_folder.is_empty()
-    let folder = if ask { a.lib.folder.clone() } else { a.session_folder.clone() }
-    let name = if ask { original.clone() } else { available_name(mut names,a.lib, folder, original) }
-    if name.is_empty() { return .None }
-    .Some(Job { id, url: url.clone(), name, folder, state: if ask { "Choose folder" } else { "Queued" } })
-}
-
 priv fn select_added(mut v: View) {
     v.filter = 0
     v.select_new = true

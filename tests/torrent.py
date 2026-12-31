@@ -19,7 +19,7 @@ import urllib.parse
 
 import libtorrent as lt
 from windows import (choose, click, close, command, ctrl, launch, row, set_text,
-                     text, u, wait, window)
+                     text, u, wait, window, unwritable_queue)
 
 
 class Tracker(BaseHTTPRequestHandler):
@@ -147,7 +147,10 @@ def run(exe):
                 wait(lambda: "valid" in text(337) and text(103))
                 click(334)
                 wait(lambda: not u.IsWindowVisible(ctrl(335)))
-                add(first)
+                with unwritable_queue(root):
+                    add(first)
+                    wait(lambda: u.IsWindowVisible(ctrl(194)))
+                    assert "loopback.bin" in text(190)
                 choose(out)
                 wait(live, 20)
                 print("Live local peer",current(), flush=True)

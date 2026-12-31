@@ -68,11 +68,12 @@ def main():
                 "src/peer/loader.c", "src/peer/abi.h", "src/peer/peer.cpp", "src/peer/build.ps1",
                 "locales/generate.mjs", "locales/browser.json"} <= source
         assert 'fn app_version() -> str { "' + VERSION + '" }' in src.read("src/updates.blood").decode()
-        assert "src/file_drag.c" in source
-        modules = {"workspace.blood"} | {p.relative_to(ROOT).as_posix()
+        assert {"src/file_drag.c", "GLOSSARY.md", "tests/recovery.py"} <= source
+        modules = {"workspace.blood", "tests/reject_write.blood"} | {p.relative_to(ROOT).as_posix()
             for folder in ("src", "vendor/bloodbridge") for p in (ROOT / folder).rglob("*.blood")}
         assert "notices/BloodBridge.txt" in portable
         assert {name for name in source if name.endswith(".blood")} == modules
+        assert not (modules & portable)
         assert "AGENTS.md" not in source
         assert {"LICENSE", "README.md", "docs/verification.md", "docs/browser-install.html",
                 "docs/browser-install.md", "notices/BloodPeer.txt", "locales/languages.json"} <= portable

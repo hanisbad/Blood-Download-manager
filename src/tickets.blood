@@ -1,0 +1,99 @@
+namespace blooddm
+
+priv const BROWSER_TICKET: u32 = 0x8004
+
+priv struct BrowserTicket {
+    id: u64
+    path: str
+    ack: str
+    event: str
+}
+
+priv fn browser_ticket(root: str, id: u64) -> BrowserTicket {
+    let path = local_path(root, "incoming-$id.json")
+    BrowserTicket { id, ack: "$path.ack", event: "Local\\BloodDM.Ticket.$id", path }
+}
+
+// OPEN_EXISTING, no sharing, DELETE_ON_CLOSE. Either the host cancels
+// or the desktop commits this ticket. The loser cannot reopen it.
+priv fn claim_ticket(path: str) -> u64 needs { Disk } {
+    Disk.open(wide(path),0x80010000,0,0,3,0x04200080,0)
+}
+
+// The host can decline immediately only if it won the exclusive claim.
+// A sharing violation can mean a save is in progress. Bound the wait
+// even when an unrelated process holds the file open.
+priv fn reconcile_ticket(ticket: BrowserTicket, root: str) -> bool needs { Disk, Native, std.sys.Fs } {
+    let deadline = Native.ticks() + 15000
+    while Native.ticks() < deadline {
+        let cancel = claim_ticket(ticket.path)
+        if cancel != std.u64.MAX {
+            Disk.close(cancel)
+            return false
+        }
+        if Disk.error() != 32 { break }
+        Native.sleep(15)
+    }
+    if read_text(ticket.ack) == "accepted" { return true }
+    // A desktop exit or a missing acknowledgement can follow a durable save.
+    let lib = load_library(local_path(root,"queue.json"),"")
+    for job in lib.jobs {
+        if job.id == ticket.id { return true }
+    }
+    false
+}
+
+priv fn send_ticket(root: str, class_name: str, msg: Incoming) -> bool
+    needs { Bridge, Native, Shell, Win, Disk, std.sys.Fs } {
+    let _ = std.sys.Fs.make_dir_all(root) ?? ()
+    let ticket = browser_ticket(root,job_id())
+    if !save_text(ticket.path,std.json.encode(msg)) { return false }
+    defer Disk.delete(wide(ticket.path))
+    defer Disk.delete(wide(ticket.ack))
+    let w = start_desktop(class_name, true)
+    if w == 0 { return false }
+    // Pass any foreground permission inherited from the browser to this UI only.
+    let pid = Count {}
+    if Bridge.owner(w, mut pid) != 0 && pid.value != 0 {
+        let _ = Bridge.allow_foreground(pid.value)
+    }
+    let saved = handoff_event(ticket.event)
+    defer { if saved != 0 { Disk.close(saved) } }
+    if Bridge.post_checked(w,BROWSER_TICKET,ticket.id,0) == 0 { return false }
+    let deadline = Native.ticks() + 4500
+    while Native.ticks() < deadline {
+        if exists(ticket.ack) {
+            let answer = read_text(ticket.ack)
+            if !answer.is_empty() { return answer == "accepted" }
+        }
+        wait_host(saved,15)
+    }
+    reconcile_ticket(ticket,root)
+}
+
+// Only the save and acknowledgement belong inside the claim. Directory
+// checks can block, and the desktop must still lose to an earlier cancel.
+priv fn commit_ticket(mut a: App, ticket: BrowserTicket, move pending: Option<Job>) -> bool needs { Disk, std.sys.Fs } {
+    let claim = claim_ticket(ticket.path)
+    if claim == std.u64.MAX { return false }
+    defer Disk.close(claim)
+    let accepted = if move pending is .Some(job) { admit_job(mut a,move job,.RequireSave) } else { false }
+    let _ = save_text(ticket.ack,if accepted { "accepted" } else { "declined" })
+    accepted
+}
+
+priv fn receive_ticket(mut a: App, id: u64) -> bool needs { Disk, std.sys.Fs } {
+    if id == 0 { return false }
+    let ticket = browser_ticket(a.root,id)
+    let msg = std.json.decode<Incoming>(read_text(ticket.path)) ?? Incoming { op: "" }
+    if msg.op != "download" { return false }
+    let pending = prepare_link(mut a,msg.url,msg.name,id).map { move job =>
+        job.total = msg.size
+        if msg.favicon.len() == FAVICON_LENGTH { job.favicon = msg.favicon.clone() }
+        job
+    }
+    let accepted = commit_ticket(mut a,ticket,move pending)
+    notify_host(ticket.event)
+    if !accepted && a.save_failed { persist(mut a) }
+    accepted
+}

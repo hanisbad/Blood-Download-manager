@@ -71,8 +71,11 @@ def main(source):
                     assert above(cover, original) and u.IsWindowVisible(ctrl(210))
                 name = f"{state}.bin"
                 assert send(exe, home, {"op": "download", "url": server.url + "/tiny", "name": name})
-                wait(lambda: not u.IsIconic(original) and above(original, cover), timeout=3)
-                assert original == window() and not u.GetWindowLongW(original, -20) & 8
+                # The fallback raises the window by briefly toggling WS_EX_TOPMOST.
+                # Wait for both operations before checking the final window state.
+                wait(lambda: not u.IsIconic(original) and above(original, cover)
+                     and not u.GetWindowLongW(original, -20) & 8, timeout=3)
+                assert original == window()
                 assert bool(u.IsZoomed(original)) == (state in ("maximized", "minimized"))
                 if state != "remembered":
                     # Exercise the prompt on each window state before enabling automatic starts.

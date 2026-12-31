@@ -259,6 +259,14 @@ priv fn slow_lanes(mut slots: Vec<Slot>, now: u64, setup: u64, mut budget: u64,
     }
 }
 
+// A fast 64 KiB sample is enough to fill a 1 MiB direct buffer on the
+// next read. Keep the larger sample before jumping to multi-MiB reads.
+priv fn observed_block(current: u64, capacity: u64, bytes: u64, elapsed: u64) -> u64 {
+    let sample = if capacity == 1048576 { 65536u64 } else { 262144u64 }
+    if bytes >= sample && elapsed < 6 { return capacity }
+    next_read(current,capacity,elapsed)
+}
+
 // Observe each network read once, before the disk or pacer can hold it.
 priv fn observe_read(mut slot: Slot, bytes: u64, capacity: u64) {
     if slot.issued == 0 || bytes == 0 || bytes > capacity { return }
@@ -268,8 +276,7 @@ priv fn observe_read(mut slot: Slot, bytes: u64, capacity: u64) {
     let sample = std.num.max(1u64,bytes/std.num.max(1u64,elapsed))
     slot.rate_bpms = if slot.arrived == 0 || slot.rate_bpms == 0 { sample } else { (3*slot.rate_bpms+sample)/4 }
     if slot.blocks {
-        slot.block = if bytes >= 262144 && elapsed < 6 { capacity }
-            else { next_read(slot.block,capacity,elapsed) }
+        slot.block = observed_block(slot.block,capacity,bytes,elapsed)
     }
 }
 

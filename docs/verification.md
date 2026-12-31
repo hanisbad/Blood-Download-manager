@@ -98,6 +98,28 @@ py -B tests/setup_switch.py
 py -B tests/installed.py
 ```
 
+## Handoff, queue and recovery checks
+
+After building BloodDM, run these from the repository root on Windows with MinGW GCC, Python, Blood and Clang on PATH. The helper creates a separate desktop for each suite and leaves the input desktop alone.
+
+```powershell
+New-Item -ItemType Directory -Force .verify | Out-Null
+gcc -municode tests/isolated.c -o .verify/isolated.exe -luser32
+if ($LASTEXITCODE) { throw 'Private desktop helper build failed' }
+$python = py -c "import sys; print(sys.executable)"
+foreach ($suite in 'host','handoff_race','queue_tools','large_paths','checksummed') {
+    & .\.verify\isolated.exe $python -X utf8 -B "tests/$suite.py" .\dist\BloodDM.exe
+    if ($LASTEXITCODE) { throw "Failed $suite" }
+}
+$env:BLOOD_CC = 'clang'
+& .\.verify\isolated.exe $python -X utf8 -B tests/recovery.py
+if ($LASTEXITCODE) { throw 'Failed recovery' }
+```
+
+- `handoff_race.py` relays requests between temporary profiles of the supplied executable. It delays the claim or reply, drops a reply and holds an unrelated lock. Each case checks the saved queue and reopens the app.
+- `host.py`, `queue_tools.py` and `torrent.py` block queue replacement to check rollback and retention. The torrent suite needs the separate libtorrent environment described above.
+- `recovery.py` builds a temporary copy with a test adapter that rejects aligned writes after the first successful block. It checks the next HTTP requests and every output byte for full, unvalidated range and validated range responses. This requires a local volume that supports direct I/O.
+
 ## Scope and open checks
 
 - The native Windows installer and app are unsigned. The interactive tests used the private installer build, which redirects the registry and install directory, creates only a private test shortcut and defaults the launch checkbox to off. The public installer was built and hashed. It was not installed into the personal Windows profile.

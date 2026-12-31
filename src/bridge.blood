@@ -1,7 +1,5 @@
 namespace blooddm
 
-priv const BROWSER_TICKET: u32 = 0x8004
-
 @repr(C)
 priv struct DesktopProcess {
     process: u64 = 0
@@ -70,14 +68,11 @@ priv fn rejected_mime(raw: str) -> bool {
 
 // Only take over a browser download when an unauthenticated GET can fetch
 // a direct file. Leave sign-in pages, inaccessible URLs and mismatches in Chrome.
-priv fn file_probe(msg: Incoming) -> u64 needs { Http } {
+priv fn file_probe(msg: Incoming, session: u64) -> u64 needs { Http } {
     let .Some(ep) = endpoint(msg.url) else { return 0 }
     let host = punycode_host(ep.host)
     if host.is_empty() { return 0 }
-    let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
     if session == 0 { return 0 }
-    defer Http.close(session)
-    let _ = Http.timeouts(session, 2500, 4000, 4000, 5000)
     let conn = Http.connect(session, wide(host), ep.port, 0)
     if conn == 0 { return 0 }
     defer Http.close(conn)
@@ -148,7 +143,7 @@ priv fn start_desktop(class_name: str, compact: bool) -> u64 needs { Bridge, Nat
     0
 }
 
-priv fn deliver(msg: Incoming) -> bool needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
+priv fn deliver(msg: Incoming, session: u64) -> bool needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
     let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
     let class_name = desktop_class(profile)
     if msg.op == "show" {
@@ -160,57 +155,13 @@ priv fn deliver(msg: Incoming) -> bool needs { Bridge, Native, Shell, Win, Disk,
         return true
     }
     if msg.op != "download" || msg.name.len() > 1024 { return false }
-    let size = file_probe(msg)
+    let size = file_probe(msg,session)
     if size == 0 { return false }
     let ticket_data = msg
     // Zero rejects the probe. A valid response with no Content-Length has
     // an unknown size, represented by zero only after acceptance.
     ticket_data.size = if size == std.u64.MAX { 0 } else { size }
-    let root = profile_path(profile)
-    let _ = std.sys.Fs.make_dir_all(root) ?? ()
-    let ticket = job_id()
-    let path = local_path(root, "incoming-$ticket.json")
-    let ack = "$path.ack"
-    if !save_text(path, std.json.encode(ticket_data)) { return false }
-    defer Disk.delete(wide(path))
-    defer Disk.delete(wide(ack))
-    let w = start_desktop(class_name, true)
-    if w == 0 { return false }
-    // Pass any foreground permission inherited from the browser to this UI only.
-    let pid = Count {}
-    if Bridge.owner(w, mut pid) != 0 && pid.value != 0 {
-        let _ = Bridge.allow_foreground(pid.value)
-    }
-    let saved = handoff_event("Local\\BloodDM.Ticket.$ticket")
-    defer { if saved != 0 { Disk.close(saved) } }
-    if Bridge.post_checked(w, BROWSER_TICKET, ticket, 0) == 0 { return false }
-    for _i in 0..300 {
-        if exists(ack) {
-            let answer = read_text(ack)
-            if !answer.is_empty() { return answer == "accepted" }
-        }
-        wait_host(saved,15)
-    }
-    // After the deadline, consume the ticket before reporting failure.
-    // A sharing violation means a queue commit may already be in flight.
-    // Bound the wait so an external lock cannot stall the browser forever.
-    let reconcile_end = Native.ticks() + 15000
-    while Native.ticks() < reconcile_end {
-        let cancel = claim_ticket(path)
-        if cancel != std.u64.MAX {
-            Disk.close(cancel)
-            return false
-        }
-        if Disk.error() != 32 { break }
-        Native.sleep(15)
-    }
-    if read_text(ack) == "accepted" { return true }
-    // A desktop exit or failed acknowledgement can follow a durable save.
-    let lib = load_library(local_path(root,"queue.json"),"")
-    for job in lib.jobs {
-        if job.id == ticket { return true }
-    }
-    false
+    send_ticket(profile_path(profile),class_name,ticket_data)
 }
 
 @derive(std.Json)
@@ -229,10 +180,10 @@ priv struct BrowserDownload { url: str, name: str, size: u64, favicon: str = "" 
 @derive(Copy, std.Json)
 priv struct Handoff { accepted: bool }
 
-priv fn browser_call(q: bridge.Request) -> bridge.Reply needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
+priv fn browser_call(q: bridge.Request, session: u64) -> bridge.Reply needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
     if q.op == "ping" && q.payload.len() == 0 { return bridge.success(browser_status()) }
     if q.op == "show" && q.payload.len() == 0 {
-        return bridge.success(Handoff { accepted: deliver(Incoming { op: "show" }) })
+        return bridge.success(Handoff { accepted: deliver(Incoming { op: "show" },session) })
     }
     if q.op != "download" { return bridge.failure("unknown_op", "Unsupported BloodDM request") }
     let .Some(data) = bridge.decode_payload<BrowserDownload>(q) else {
@@ -243,13 +194,18 @@ priv fn browser_call(q: bridge.Request) -> bridge.Reply needs { Bridge, Native, 
         return bridge.failure("bad_payload", "Unexpected download fields")
     }
     let msg = Incoming { op: "download", url: data.url, name: data.name, size: data.size, favicon: data.favicon }
-    bridge.success(Handoff { accepted: deliver(msg) })
+    bridge.success(Handoff { accepted: deliver(msg,session) })
 }
 
 priv fn native_message(host: bridge.Host) -> u8 needs { bridge.Pipe, Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
     let body = bridge.first_frame()
+    // Reuse WinHTTP setup across probes on one native port. Each request
+    // still disables cookies and checks the individual response.
+    let session = Http.open(wide("BloodDM/0.6"), 4, 0, 0, 0)
+    defer if session != 0 { Http.close(session) }
+    if session != 0 { let _ = Http.timeouts(session,2500,4000,4000,5000) }
     if bridge.parse(body.view_of()) is .Some(first) {
-        return bridge.serve_first(host, first) { q => browser_call(q) }
+        return bridge.serve_first(host, first) { q => browser_call(q,session) }
     }
     // Installed extensions from before BloodBridge send one flat message.
     // A broken session envelope must never dispatch as a legacy command.
@@ -258,53 +214,24 @@ priv fn native_message(host: bridge.Host) -> u8 needs { bridge.Pipe, Bridge, Nat
         flat.get_view("id").is_some() || flat.get_view("idempotency_key").is_some() { return 2 }
     let msg = std.json.decode_bytes<Incoming>(body.view_of()) ?? Incoming { op: "" }
     if msg.op == "ping" { return bridge.write_frame(std.json.encode(browser_status())) }
-    bridge.write_frame(std.json.encode(Handoff { accepted: deliver(msg) }))
+    bridge.write_frame(std.json.encode(Handoff { accepted: deliver(msg,session) }))
 }
 
-// OPEN_EXISTING, no sharing, DELETE_ON_CLOSE. Either the host cancels
-// or the desktop commits this ticket. The loser cannot reopen it.
-priv fn claim_ticket(path: str) -> u64 needs { Disk } {
-    Disk.open(wide(path),0x80010000,0,0,3,0x04200080,0)
+priv fn receive_burst(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sys.Fs } {
+    // The extension has four hosts. Commit each ticket independently, then
+    // focus, schedule and refresh once for the contiguous burst.
+    let accepted = receive_ticket(mut a,ticket)
+    for _i in 1..4 {
+        let next = Message {}
+        if Win.peek(mut next,0,0,0,0) == 0 || next.window != a.view.w || next.code != BROWSER_TICKET { break }
+        if receive_ticket(mut a,first_ticket(a.view.w)) { accepted = true }
+    }
+    accepted
 }
 
-// Hold the ticket only for the queue write and its acknowledgement.
-// Destination checks and window activation may take arbitrarily long.
-priv fn commit_ticket(mut a: App, path: str, move pending: Option<Job>) -> bool needs { Disk, std.sys.Fs } {
-    let claim = claim_ticket(path)
-    if claim == std.u64.MAX { return false }
-    defer Disk.close(claim)
-    if move pending is .Some(job) {
-        a.lib.jobs.push(move job)
-        persist(mut a)
-        if !a.save_failed {
-            let _ = save_text("$path.ack", "accepted")
-            return true
-        }
-        let _ = a.lib.jobs.pop() ?? return false
-    }
-    let _ = save_text("$path.ack", "declined")
-    false
-}
-
-priv fn accept_ticket(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sys.Fs } {
-    if ticket == 0 { return false }
-    let path = local_path(a.root, "incoming-$ticket.json")
-    let msg = std.json.decode<Incoming>(read_text(path)) ?? Incoming { op: "" }
-    if msg.op != "download" { return false }
-    let pending = prepare_link(mut a,msg.url,msg.name,ticket).map { move job =>
-        job.total = msg.size
-        if msg.favicon.len() == FAVICON_LENGTH { job.favicon = msg.favicon.clone() }
-        job
-    }
-    let accepted = commit_ticket(mut a,path,move pending)
-    notify_host("Local\\BloodDM.Ticket.$ticket")
-    if !accepted {
-        if a.save_failed { persist(mut a) }
-        return false
-    }
+priv fn present_burst(mut a: App) needs { Win } {
     select_added(mut a.view)
     received(mut a.view, a.lib.jobs.len())
-    true
 }
 
 // Leave WM_QUIT in the queue if it takes precedence over the ticket filter.
@@ -316,7 +243,7 @@ priv fn first_ticket(w: u64) -> u64 needs { Win } {
 }
 
 priv fn focus_handoff(a: App) needs { Win } {
-    // Request focus once per accepted ticket without leaving an unpinned
+    // Request focus once per accepted burst without leaving an unpinned
     // window in the always-on-top band.
     let w = a.view.w
     Win.place(w, 0, 0, 0, 0, 0, 0x53)

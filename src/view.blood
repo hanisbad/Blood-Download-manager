@@ -194,6 +194,11 @@ priv fn create_view(w: u64, compact: bool, lib: Library) -> View needs { Win, Gd
         if lib.widths[i] > 0 { let _ = Win.set_prop(w,wide("Col$i"),std.num.min(lib.widths[i],1600u64)) }
     }
     high_contrast(w)
+    v
+}
+
+priv fn create_controls(v: View, lib: Library) needs { Win, Gdi } {
+    let w = v.w
     let _ = control(w, 160, "STATIC", 0x8d, "Blood", v.fonts[2])
     add_button(v, 110, "All downloads")
     add_button(v, 120, "Active")
@@ -235,7 +240,6 @@ priv fn create_view(w: u64, compact: bool, lib: Library) -> View needs { Win, Gd
     if v.page == 1 { create_welcome(v) }
     appearance(w, lib)
     desk_caption_sizes(v)
-    v
 }
 
 // The first handoff opens one compact window. Further tickets reuse it,

@@ -88,12 +88,11 @@ priv fn open_torrent(mut a: App, browse_file: bool) needs { Win, Shell, Disk, st
     }
     job.bt_id = move hash
     job.total = io.total
-    a.lib.jobs.push(move job)
+    let _ = admit_job(mut a,move job,.Manual)
     select_added(mut a.view)
     clear_desk_filter(mut a.view)
     label(w,103,"")
     a.view.bar = 0
     layout(a.view)
-    persist(mut a)
     Win.focus(Win.ctrl(w,121))
 }

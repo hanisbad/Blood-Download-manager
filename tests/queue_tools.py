@@ -7,7 +7,7 @@ import time
 
 from limits import select_option
 from transfers import BODY, Origin
-from windows import ROOT, choose, click, close, ctrl, enter, launch_folio as launch, row, set_text, text, u, wait, window
+from windows import ROOT, choose, click, close, ctrl, enter, launch_folio as launch, row, set_text, text, u, wait, window, unwritable_queue
 
 
 def queue_page():
@@ -26,7 +26,41 @@ def expire(timer):
     assert u.PostMessageW(window(), 0x113, timer, 0)
 
 
+def save_failure(exe):
+    with Origin() as server, tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        url = server.url + "/tiny/keep.pdf"
+        proc = launch(exe, home)
+        try:
+            with unwritable_queue(home):
+                enter(url)
+                wait(lambda: u.IsWindowVisible(ctrl(194)))
+                assert "keep.pdf" in text(190)
+            click(195)
+            wait(lambda: not u.IsWindowVisible(ctrl(194)))
+            queue_page()
+            click(220)
+            wait(lambda: u.IsWindowVisible(ctrl(230)))
+            batch = url + "\r\n" + url
+            with unwritable_queue(home):
+                set_text(230, batch)
+                click(231)
+                wait(lambda: "Could not save" in text(233))
+                assert text(230) == batch and not u.IsWindowVisible(ctrl(194))
+            close(proc)
+            proc = launch(exe, home)
+            jobs = json.loads((home / "queue.json").read_text())["jobs"]
+            assert [j["name"] for j in jobs] == ["keep.pdf"], jobs
+            assert jobs[0]["state"] == "Paused" and not server.requests
+            assert rows() == 1 and not u.IsWindowVisible(ctrl(194))
+            print("Failed saves kept the manual job and rolled back the whole batch across restart.")
+        finally:
+            if proc.poll() is None:
+                close(proc)
+
+
 def main(exe):
+    save_failure(exe)
     with Origin() as server, tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         downloads = home / "Downloads"

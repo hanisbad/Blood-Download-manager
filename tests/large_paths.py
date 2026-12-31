@@ -178,7 +178,7 @@ def desktop(exe):
             choose(out,remember=True)
             wait(active)
             click(307)
-            wait(lambda: u.IsWindowVisible(ctrl(381)))
+            wait(lambda: u.IsWindowVisible(ctrl(382)))
             click(382)
             wait(lambda: not u.IsWindowVisible(ctrl(381)))
             wait(active)

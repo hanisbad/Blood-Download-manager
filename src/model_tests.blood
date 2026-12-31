@@ -261,6 +261,14 @@ test "direct writes start at 16 MiB for known lengths without a speed limit" {
     assert direct_capacity(33554432,0) == 4194304
 }
 
+test "short direct transfers grow after a fast body sample" {
+    assert observed_block(65536,1048576,65536,5) == 1048576
+    assert observed_block(65536,1048576,65536,75) == 65536
+    assert observed_block(65536,1048576,32768,5) == 131072
+    assert observed_block(65536,8388608,65536,5) == 131072
+    assert observed_block(262144,8388608,262144,5) == 8388608
+}
+
 test "finer sections preserve large buffers and keep fast tails together" {
     assert direct_capacity(134217728,0) == 4194304
     assert direct_capacity(268435456,0) == 8388608
@@ -432,4 +440,32 @@ test "browser registration matches only the intended extension and executable" {
     let blank_desc = "{\"name\":\"org.blooddm.bridge\",\"description\":\"   \",\"type\":\"stdio\",\"path\":\"C:\\\\app.exe\",\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}"
     assert matches_host(ok_manifest, "C:\\app.exe", false)
     assert !matches_host(blank_desc, "C:\\app.exe", false)
+}
+
+test "a queue load failure protects the saved queue but keeps manual jobs in memory" {
+    provide { std.sys.MemFs } {
+        let a = App { lib: Library { folder: "" }, file: "queue.json", root: "",
+            view: View { w: 0, fonts: [], menu: 0 }, load_failed: true }
+        let first = Job { id: 11, name: "manual", url: "", folder: "" }
+        let second = Job { id: 12, name: "ticket", url: "", folder: "" }
+        assert admit_job(mut a,move first,.Manual)
+        assert !admit_job(mut a,move second,.RequireSave)
+        assert a.save_failed && a.lib.jobs.len() == 1 && a.lib.jobs[0].id == 11
+        assert read_text(a.file).is_empty()
+    }
+}
+
+test "a failed single range restarts without spending a network retry" {
+    provide { Disk, Native, Http, Events } {
+        let state = Recovery { resume_probe: false, retries: 3 }
+        let wire = Wire { conn: 0, port: 0, seed: ResumeRange { start: 4096, end: 8192 } }
+        let output = OutputFile {}
+        let job = Job { id: 1, name: "file", url: "", folder: "" }
+        let m = new_meter()
+        assert recover_response(mut state,mut wire,mut output,job,m,.SingleRange,.Network)
+        assert !state.probe && state.transitions == 1 && wire.seed.end == 0
+        assert !recover_response(mut state,mut wire,mut output,job,m,.Full,.Network)
+        assert !recover_response(mut state,mut wire,mut output,job,m,.Multipart,.Storage)
+        assert state.retries == 3 && m.retries.load(.Acquire) == 0
+    }
 }

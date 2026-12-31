@@ -65,8 +65,7 @@ priv fn complete_write(mut io: Direct, mut j: Journal, m: Meter, received: u64, 
 priv fn submit_write(file: u64, mut io: Direct, pos: u64, n: u64, section: u64) -> bool needs { Disk } {
     if io.pending != 0 || n == 0 || n > io.capacity || pos % 4096 != 0 { return false }
     let length = ((n+4095)/4096)*4096
-    Disk.put_offset(io.base_address,Offset { position: pos },32)
-    if Disk.write_pages(file,incoming(io),length.to_u32(),0,io.base_address) == 0 && Disk.error() != 997 { return false }
+    if !write_aligned(file,io,pos,length.to_u32()) { return false }
     io.pending = n
     io.padded = length
     io.section = section

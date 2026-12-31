@@ -34,10 +34,9 @@ priv fn submit_link(mut a: App) needs { Win, Disk, std.sys.Fs } {
         else { inform(a.view.w,"Check the link","Enter a direct file link starting with https:// or http://.") }
         return
     }
-    a.lib.jobs.push(move job)
+    let _ = admit_job(mut a,move job,.Manual)
     select_added(mut a.view)
     Win.set_text(edit, wide(""))
-    persist(mut a)
     if desk(a.view) {
         a.view.bar = 0
         layout(a.view)

@@ -1,0 +1,9 @@
+namespace blooddm
+
+// Test adapter for a volume that accepts the first aligned write only.
+// A single lane guarantees that its completion precedes the rejection.
+priv fn write_aligned(file: u64, io: Direct, pos: u64, length: u32) -> bool needs { Disk } {
+    if pos != 0 { return false }
+    Disk.put_offset(io.base_address,Offset { position: pos },32)
+    Disk.write_pages(file,incoming(io),length,0,io.base_address) != 0 || Disk.error() == 997
+}

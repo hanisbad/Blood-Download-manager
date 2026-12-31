@@ -368,10 +368,10 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     needs { Http, Disk, Native, std.sys.Fs, Events, std.tasks.Tasks } {
     if !proof.sha256.is_empty() && !digest_text(proof.sha256) { return .Invalid }
     let path = staging(job)
-    let resume_probe = exists(path) && exists(journal_path(job))
+    let state = Recovery { resume_probe: exists(path) && exists(journal_path(job)) }
     // An explicit local digest already identifies the desired file. Remote
     // digests must be obtained again from the current representation below.
-    if resume_probe && resume_check(mut output,job,m,proof.sha256,std.u64.MAX) { return .Complete }
+    if state.resume_probe && resume_check(mut output,job,m,proof.sha256,std.u64.MAX) { return .Complete }
     let conn = open_transport(mut t, ep)
     if conn == 0 { return .Network }
     let history_ceiling = t.origins[t.selected].ceiling
@@ -385,20 +385,16 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
     defer Disk.close(port)
     if port > (std.u64.MAX >> 6) { return .Network }
     let wire = Wire { conn, port }
-    if resume_probe {
+    if state.resume_probe {
         let saved = try std.json.decode<Journal>(read_text(journal_path(job)))
         if saved is .Ok(j) {
             wire.seed = first_missing(j,job.id,width,m.same_origin.load(.Acquire),history_rtt)
             if wire.seed.end != 0 && !matches_partial(path,j) { wire.seed = ResumeRange {} }
         }
     }
-    let direct_allowed = true
-    let probe = true
     let key = if proof.sha256.is_empty() { media_key(ep) } else { "" }
     let info = ""
-    let retries: u64 = 0
-    let transitions: u64 = 0
-    while retries < 4 && transitions < 4 {
+    while state.transitions < 4 {
         let now = Native.ticks()
         let embargo = t.origins[t.selected].not_before
         if now < embargo && m.same_origin.load(.Acquire) > 1 { rest(m, embargo - now) }
@@ -410,11 +406,11 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
             let last = wire.seed.end-1
             let etag = wire.seed.tag
             "Range: bytes=$start-$last\r\nIf-Range: $etag\r\n"
-        } else if !probe { "" } else if resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
+        } else if !state.probe { "" } else if state.resume_probe { "Range: bytes=0-0\r\n" } else { "Range: bytes=0-\r\n" }
         let sent = Native.ticks()
         let ready = false
         let header_ms: u64 = 0
-        if retries == 0 && transitions == 0 && !key.is_empty() {
+        if state.retries == 0 && state.transitions == 0 && !key.is_empty() {
             scope {
                 let metadata = fork { media_info(key, m) }
                 ready = first_headers(mut wire, ep, range, m)
@@ -428,11 +424,7 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
         defer close_initial(mut wire)
         if m.stop.load(.Acquire) { return .Paused }
         if !ready {
-            wire.seed = ResumeRange {}
-            retries += 1
-            if retries >= 4 { break }
-            let _ = m.retries.fetch_add(1, .Relaxed)
-            rest(m, retry_backoff_ms(retries - 1))
+            if !retry_request(mut state,mut wire,m,retry_backoff_ms(state.retries)) { break }
             continue
         }
         // Learn from this response alone. Feeding the historical maximum
@@ -448,33 +440,20 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
             let n = content_size(r)
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, n) }
-            if resume_probe && plain(r) && resume_check(mut output,job,m,proof.sha256,n) { return .Complete }
+            if state.resume_probe && plain(r) && resume_check(mut output,job,m,proof.sha256,n) { return .Complete }
             let pump_embargo: u64 = 0
             let result = one_response(mut wire,ep,job,m,mut output,n,mut proof,mut pump_embargo)
-            if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
-                direct_allowed = false
-                if !ensure_output(mut output,path,false) { return .Storage }
-                probe = false
-                transitions += 1
-                continue
-            }
-            if result != .Network { return result }
-            probe = false
-            retries += 1
-            if retries >= 4 { break }
-            let _ = m.retries.fetch_add(1, .Relaxed)
-            rest(m, retry_backoff_ms(retries - 1))
-            continue
+            if recover_response(mut state,mut wire,mut output,job,m,.Full,result) { continue }
+            return result
         }
-        if probe && code == 206 {
+        if state.probe && code == 206 {
             let start = if seeded { wire.seed.start } else { 0u64 }
-            let end = if seeded { wire.seed.end } else if resume_probe { 1u64 } else { std.u64.MAX }
+            let end = if seeded { wire.seed.end } else if state.resume_probe { 1u64 } else { std.u64.MAX }
             let size = range_size(header(r, 53),start,end)
             let n = content_size(r)
             if size == 0 || !plain(r) || (n != std.u64.MAX && n != std.num.min(size,end)-start) {
                 if seeded { return .Changed }
-                probe = false
-                transitions += 1
+                change_request(mut state,mut wire,false)
                 continue
             }
             let tag = validator(r)
@@ -482,85 +461,58 @@ priv fn transfer(mut t: Transport, ep: Endpoint, job: Job, mut output: OutputFil
                 // An origin ignoring If-Range can return a different length.
                 // Discard that response and probe again before reusing bytes.
                 if tag != wire.seed.tag {
-                    wire.seed = ResumeRange {}
-                    transitions += 1
+                    change_request(mut state,mut wire,true)
                     continue
                 }
                 if size != wire.seed.size { return .Changed }
             }
             if proof.sha256.is_empty() { proof.sha256 = repr_hash(r) }
             if proof.sha256.is_empty() && !info.is_empty() { proof.sha256 = published_sha(info, key, size) }
-            if resume_probe && resume_check(mut output,job,m,proof.sha256,size) { return .Complete }
+            if state.resume_probe && resume_check(mut output,job,m,proof.sha256,size) { return .Complete }
             let identity = if !tag.is_empty() { tag.clone() } else if !proof.sha256.is_empty() { "sha256:${proof.sha256}" } else { "" }
             let resolved = effective_url(r)
-            if resume_probe && !seeded { close_initial(mut wire) }
+            if state.resume_probe && !seeded { close_initial(mut wire) }
             if identity.is_empty() || size <= 8192 {
                 // This response can finish as-is. Never stitch ranges without
                 // a validator or an independently checked whole-file digest.
-                if !resume_probe {
-                    let pump_embargo: u64 = 0
-                    let result = one_response(mut wire,ep,job,m,mut output,size,mut proof,mut pump_embargo)
-                    if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
-                        direct_allowed = false
-                        if !ensure_output(mut output,path,false) { return .Storage }
-                        probe = false
-                        transitions += 1
-                        continue
-                    }
-                    if result != .Network { return result }
-                }
-            } else {
-                let lanes = std.num.max(1u64, history_lanes)
-                let block = flight_bytes(history_best/lanes, history_rtt, 524288)
-                let hint = if history_visits >= 2 { std.num.min(4u64, lanes/2) } else { 0u64 }
-                let direct = direct_allowed && direct_possible(size,m)
-                if direct && resume_probe && output.file == 0 { open_checkpoint(mut output,job,identity,size) }
-                if !ensure_output(mut output,path,direct) { return .Storage }
-                let fine = fine_sections(size,history_best,setup_ms)
-                let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag,
-                    effective_url: resolved, digest: proof.sha256.clone(), identity, size, setup_ms,
-                    initial_hint: hint, block_hint: block, fine, count: chunks(size, width,fine), path: journal_path(job) }
-                let pump_embargo: u64 = 0
-                let result = multipart(mut wire, mut src, job, m, width, mut proof, mut pump_embargo)
-                if pump_embargo != 0 {
-                    record_throttle(mut t.origins[t.selected], Native.ticks(), pump_embargo)
-                }
-                // Some network volumes and filter drivers accept the initial
-                // open but reject aligned I/O. Reuse only recorded completions
-                // after all disk requests have drained. Try buffered I/O once.
-                if result == .Storage && output.direct && direct_allowed && !m.stop.load(.Acquire) {
-                    direct_allowed = false
-                    wire.seed = ResumeRange {}
-                    if !ensure_output(mut output,path,false) { return .Storage }
-                    resume_probe = exists(journal_path(job))
-                    transitions += 1
+                if state.resume_probe {
+                    change_request(mut state,mut wire,false)
                     continue
                 }
-                if result != .Changed { return result }
+                let pump_embargo: u64 = 0
+                let result = one_response(mut wire,ep,job,m,mut output,size,mut proof,mut pump_embargo)
+                if recover_response(mut state,mut wire,mut output,job,m,.SingleRange,result) { continue }
+                return result
             }
-            wire.seed = ResumeRange {}
-            probe = false
-            transitions += 1
-            continue
+            let lanes = std.num.max(1u64, history_lanes)
+            let block = flight_bytes(history_best/lanes, history_rtt, 524288)
+            let hint = if history_visits >= 2 { std.num.min(4u64, lanes/2) } else { 0u64 }
+            let direct = state.direct_allowed && direct_possible(size,m)
+            if direct && state.resume_probe && output.file == 0 { open_checkpoint(mut output,job,identity,size) }
+            if !ensure_output(mut output,path,direct) { return .Storage }
+            let fine = fine_sections(size,history_best,setup_ms)
+            let src = Source { file: output.file, direct: output.direct, ep: ep.clone(), tag,
+                effective_url: resolved, digest: proof.sha256.clone(), identity, size, setup_ms,
+                initial_hint: hint, block_hint: block, fine, count: chunks(size, width,fine), path: journal_path(job) }
+            let pump_embargo: u64 = 0
+            let result = multipart(mut wire, mut src, job, m, width, mut proof, mut pump_embargo)
+            if pump_embargo != 0 {
+                record_throttle(mut t.origins[t.selected], Native.ticks(), pump_embargo)
+            }
+            if recover_response(mut state,mut wire,mut output,job,m,.Multipart,result) { continue }
+            return result
         }
-        if probe && (code == 400 || code == 416) {
-            wire.seed = ResumeRange {}
-            probe = false
-            transitions += 1
+        if state.probe && (code == 400 || code == 416) {
+            change_request(mut state,mut wire,false)
             continue
         }
         if code == 408 || code == 429 || code >= 500 {
-            let delay = retry_delay(r, retries)
+            let delay = retry_delay(r, state.retries)
             if code == 429 || code == 503 {
                 m.backoff.store(true, .Release)
                 record_throttle(mut t.origins[t.selected], Native.ticks(), Native.ticks() + delay)
             }
-            if retries >= 3 { return .HttpStatus(code) }
-            wire.seed = ResumeRange {}
-            retries += 1
-            let _ = m.retries.fetch_add(1, .Relaxed)
-            close_initial(mut wire)
-            rest(m, delay)
+            if !retry_request(mut state,mut wire,m,delay) { return .HttpStatus(code) }
             continue
         }
         return .HttpStatus(code)

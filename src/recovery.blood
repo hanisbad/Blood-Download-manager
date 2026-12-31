@@ -1,0 +1,54 @@
+namespace blooddm
+
+// Changing request strategy must not spend the network retry budget.
+@derive(Copy)
+priv struct Recovery {
+    resume_probe: bool
+    probe: bool = true
+    direct_allowed: bool = true
+    retries: u64 = 0
+    transitions: u64 = 0
+}
+
+// A previously selected suffix is only valid for the original request.
+priv fn change_request(mut state: Recovery, mut wire: Wire, probe: bool) {
+    wire.seed = ResumeRange {}
+    state.probe = probe
+    state.transitions += 1
+}
+
+priv fn retry_request(mut state: Recovery, mut wire: Wire, m: Meter, delay: u64) -> bool
+    needs { Http, Events, Native } {
+    if state.retries >= 3 { return false }
+    wire.seed = ResumeRange {}
+    state.retries += 1
+    let _ = m.retries.fetch_add(1,.Relaxed)
+    close_initial(mut wire)
+    rest(m,delay)
+    true
+}
+
+@derive(Copy, Eq)
+priv enum ResponsePath { Full, SingleRange, Multipart }
+
+// The pump has drained its disk operations. Only validated multipart data
+// can survive a switch to buffered I/O. Other responses restart at byte zero.
+priv fn recover_response(mut state: Recovery, mut wire: Wire, mut output: OutputFile,
+    job: Job, m: Meter, path: ResponsePath, result: Outcome) -> bool needs { Disk, Http, Events, Native } {
+    if result == .Storage && output.direct && state.direct_allowed && !m.stop.load(.Acquire) {
+        state.direct_allowed = false
+        if !ensure_output(mut output,staging(job),false) { return false }
+        if path == .Multipart { state.resume_probe = exists(journal_path(job)) }
+        change_request(mut state,mut wire,path == .Multipart)
+        return true
+    }
+    if path == .Full && result == .Network {
+        state.probe = false
+        return retry_request(mut state,mut wire,m,retry_backoff_ms(state.retries))
+    }
+    if (path == .SingleRange && result == .Network) || (path == .Multipart && result == .Changed) {
+        change_request(mut state,mut wire,false)
+        return true
+    }
+    false
+}

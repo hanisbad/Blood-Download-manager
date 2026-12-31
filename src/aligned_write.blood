@@ -1,0 +1,8 @@
+namespace blooddm
+
+// Windows queues a completion for both synchronous success and ERROR_IO_PENDING.
+// Only a rejected submission can release the buffer without a completion.
+priv fn write_aligned(file: u64, io: Direct, pos: u64, length: u32) -> bool needs { Disk } {
+    Disk.put_offset(io.base_address,Offset { position: pos },32)
+    Disk.write_pages(file,incoming(io),length,0,io.base_address) != 0 || Disk.error() == 997
+}

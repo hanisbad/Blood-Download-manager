@@ -1,0 +1,104 @@
+namespace blooddm
+
+// All names in one submission or folder confirmation share this index.
+// Pending tickets reserve nothing until their actual folder is chosen.
+priv struct Reservations {
+    folder: str = ""
+    busy: Set<str> = Set.new<str>()
+    suffix: Map<str,u64> = Map.new<str,u64>()
+}
+
+priv fn available_name(mut names: Reservations, lib: Library, folder: str, original: str) -> str needs { Disk } {
+    if names.folder != folder {
+        names = Reservations { folder: folder.clone() }
+        for job in lib.jobs {
+            if job.state != "Choose folder" && job.state != "Finished" && job.folder == folder {
+                let _ = names.busy.insert(std.text.ascii_lower_str(job.name))
+            }
+        }
+    }
+    // Repeated URLs often suggest the same name. Continue from the last
+    // suffix, checking both the batch and the actual filesystem each time.
+    let base = std.text.ascii_lower_str(original)
+    let first = names.suffix.get(base) ?? 0
+    for n in first..10000 {
+        let candidate = numbered(original,n)
+        let key = std.text.ascii_lower_str(candidate)
+        if names.busy.contains(key) || exists(local_path(folder,candidate)) { continue }
+        let _ = names.busy.insert(move key)
+        names.suffix.insert(move base,n+1)
+        return candidate
+    }
+    ""
+}
+
+priv fn directory(folder: str) -> bool needs { Disk } {
+    if folder.is_empty() { return false }
+    let attrs = Disk.attributes(wide(folder))
+    attrs != std.u32.MAX && attrs & 16 != 0
+}
+
+priv fn prepare_link(mut a: App, url: str, suggested: str, id: u64) -> Option<Job> needs { Disk } {
+    let .Some(ep) = endpoint(url) else { return .None }
+    let original = if suggested.is_empty() { suggested_name(ep.path) } else { sanitize_name(suggested) }
+    let names = Reservations {}
+    prepare_job(mut a,url,original,id,mut names)
+}
+
+priv fn prepare_job(mut a: App, url: str, original: str, id: u64, mut names: Reservations) -> Option<Job> needs { Disk } {
+    if names.folder.is_empty() && !directory(a.session_folder) { a.session_folder = "" }
+    let ask = a.session_folder.is_empty()
+    let folder = if ask { a.lib.folder.clone() } else { a.session_folder.clone() }
+    let name = if ask { original.clone() } else { available_name(mut names,a.lib, folder, original) }
+    if name.is_empty() { return .None }
+    .Some(Job { id, url: url.clone(), name, folder, state: if ask { "Choose folder" } else { "Queued" } })
+}
+
+@derive(Copy, Eq)
+priv enum Admission { Manual, RequireSave }
+
+priv fn rollback_jobs(mut lib: Library, start: u64) {
+    while lib.jobs.len() > start {
+        let _ = lib.jobs.pop() ?? break
+    }
+}
+
+// A manual job remains visible if the disk is unavailable. Browser tickets
+// and batches must be durable before their callers can report success.
+priv fn save_admission(mut a: App, start: u64, policy: Admission) -> bool needs { std.sys.Fs } {
+    persist(mut a)
+    if !a.save_failed || policy == .Manual { return true }
+    rollback_jobs(mut a.lib,start)
+    false
+}
+
+priv fn admit_job(mut a: App, move job: Job, policy: Admission) -> bool needs { std.sys.Fs } {
+    let start = a.lib.jobs.len()
+    a.lib.jobs.push(move job)
+    save_admission(mut a,start,policy)
+}
+
+@derive(Copy)
+priv enum BatchResult { Added, Empty, InvalidLink(u64), NoName(u64), SaveFailed }
+
+// The scheduler only sees the batch after this command returns. Reserve
+// names across the submission and save the entire list once.
+priv fn admit_batch(mut a: App, lines: Vec<str>) -> BatchResult needs { Disk, std.sys.Fs } {
+    let start = a.lib.jobs.len()
+    let names = Reservations {}
+    for i in 0..lines.len() {
+        let url = lines[i].trim()
+        if url.is_empty() { continue }
+        let .Some(ep) = endpoint(url) else {
+            rollback_jobs(mut a.lib,start)
+            return .InvalidLink(i+1)
+        }
+        let .Some(job) = prepare_job(mut a,url,suggested_name(ep.path),job_id(),mut names) else {
+            rollback_jobs(mut a.lib,start)
+            return .NoName(i+1)
+        }
+        a.lib.jobs.push(move job)
+    }
+    if a.lib.jobs.len() == start { return .Empty }
+    if save_admission(mut a,start,.RequireSave) { .Added } else { .SaveFailed }
+}

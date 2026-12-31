@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-from transfers import BODY, Origin
-from windows import ROOT, u, wait, window, text, ctrl, click, choose, capture, set_text, launch, close
+from transfers import BODY, File, Origin
+from windows import ROOT, u, wait, window, text, ctrl, click, choose, capture, set_text, launch, close, unwritable_queue
 
 EXTENSION = "chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/"
 
@@ -25,6 +25,15 @@ def reply(exe, home, payload):
 
 def send(exe, home, payload):
     return reply(exe, home, payload)["accepted"]
+
+
+class Probe(File):
+    def do_GET(self):
+        self.server.requests.append((self.path, self.headers.get("Range"), self.headers.get("Cookie")))
+        self.send_response(404)
+        self.send_header("Set-Cookie", "private=1; Path=/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 def sessions(exe):
@@ -63,6 +72,13 @@ def sessions(exe):
             invalid = frame("ping", "bad", {}).replace(b'"v": 1', b'"v": 2')
             rejected = run(args, invalid)
             assert rejected.returncode != 0 and not rejected.stdout
+        # Reusing a native port must never carry a cookie to another probe.
+        with Origin() as server:
+            server.RequestHandlerClass = Probe
+            probes = b"".join(frame("download", key, dict(url=server.url + "/" + key, size=0, name=key))
+                              for key in ("first", "second"))
+            assert run([EXTENSION, "--parent-window=0"], hello + probes).returncode == 0
+            assert server.requests == [("/first", "bytes=0-0", None), ("/second", "bytes=0-0", None)]
         for args in ([EXTENSION, "--parent-window=x"], ["firefox-host.json", "other@example.invalid"]):
             assert run(args, hello).returncode != 0
         assert not window()
@@ -79,19 +95,13 @@ def rejected_queue(exe):
         try:
             click(161)
             wait(lambda: u.IsWindowVisible(ctrl(220)))
-            stored = queue.read_bytes()
-            queue.unlink()
-            queue.mkdir()
-            try:
+            with unwritable_queue(home):
                 msg = dict(op="download", url=server.url + "/tiny/report.pdf", name="report.pdf", size=1027)
                 assert not send(exe,home,msg)
                 assert u.IsWindowVisible(ctrl(220)), "Declined handoff interrupted Settings"
                 assert not u.IsWindowVisible(ctrl(194))
                 assert not list((home / "Downloads").glob("report*"))
                 assert not list(home.glob("incoming-*"))
-            finally:
-                queue.rmdir()
-                queue.write_bytes(stored)
             assert send(exe,home,msg)
             wait(lambda: u.IsWindowVisible(ctrl(194)))
             choose(home)
@@ -99,6 +109,35 @@ def rejected_queue(exe):
             assert (home/"report.pdf").read_bytes() == BODY[:1027]
             assert len(json.loads(queue.read_text(encoding="utf-8"))["jobs"]) == 1
             print("Rejected unwritable queue stayed in Settings, recovered once writes resumed")
+        finally:
+            close(proc)
+
+
+def mixed_burst(exe):
+    # Deliver four consecutive tickets to the desktop. A rejection in the
+    # middle must neither acknowledge the wrong caller nor lose later jobs.
+    u.PostMessageW.argtypes = u.SendMessageW.argtypes
+    with Origin() as server, tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        proc = launch(exe, home)
+        try:
+            expected = {101: "accepted", 102: "declined", 103: "accepted", 104: "accepted"}
+            for number, result in expected.items():
+                url = server.url + "/tiny" if result == "accepted" else "file:///bad"
+                msg = dict(op="download", url=url, name=f"{number}.bin", size=1027)
+                (home / f"incoming-{number}.json").write_text(json.dumps(msg))
+            hwnd = window()
+            for number in expected:
+                assert u.PostMessageW(hwnd, 0x8004, number, 0)
+            for number, result in expected.items():
+                ack = home / f"incoming-{number}.json.ack"
+                wait(ack.exists)
+                assert ack.read_text() == result
+            jobs = json.loads((home / "queue.json").read_text("utf8"))["jobs"]
+            assert [j["id"] for j in jobs] == [101, 103, 104]
+            wait(lambda: u.IsWindowVisible(ctrl(194)))
+            assert "101.bin" in text(190)
+            print("Mixed burst kept separate replies, queue order and first prompt")
         finally:
             close(proc)
 
@@ -123,6 +162,7 @@ def unknown_length(exe):
 def main(exe):
     assert not window()
     sessions(exe)
+    mixed_burst(exe)
     rejected_queue(exe)
     unknown_length(exe)
     with Origin() as server, tempfile.TemporaryDirectory() as tmp:

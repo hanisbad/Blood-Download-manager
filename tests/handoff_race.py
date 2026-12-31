@@ -1,63 +1,89 @@
-"""Exercise both sides of the native-message timeout in an isolated build."""
+"""Exercise the shipped host deadline without rebuilding or patching BloodDM."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-import subprocess
+import shutil
+import sys
 import tempfile
+import time
+import _winapi
 
 from host import reply
 from transfers import Origin
-from windows import close, copy_workspace, launch
+from windows import ROOT, close, ctrl, launch, text, u, wait, window
 
 
-def fixture():
-    with tempfile.TemporaryDirectory() as tmp, Origin() as server:
-        home = Path(tmp)
-        src = copy_workspace(home)
-        bridge = src / "bridge.blood"
-        code = bridge.read_text("utf8")
-        # Shorten the host deadline and delay the desktop in three places.
-        # No fault injection or timeout overrides in the shipped binary.
-        for original, replacement in [
-            ("for _i in 0..300 {", "for _i in 0..20 {"),
-            ("ticket: u64) -> bool needs { Win, Disk,", "ticket: u64) -> bool needs { Native, Win, Disk,"),
-            ("pending: Option<Job>) -> bool needs { Disk,", "pending: Option<Job>) -> bool needs { Native, Disk,"),
-            ("    let accepted = commit_ticket", '    if msg.name == "before.bin" { Native.sleep(1000) }\n'
-             '    let accepted = commit_ticket'),
-            ("        persist(mut a)\n        if !a.save_failed {",
-             '        let name = a.lib.jobs[0].name.clone()\n'
-             '        if name == "during.bin" { Native.sleep(1000) }\n'
-             '        persist(mut a)\n        if name == "after.bin" { Native.sleep(1000) }\n'
-             '        if !a.save_failed {'),
-            ('let _ = save_text("$path.ack", "accepted")',
-             'if name != "lost.bin" { let _ = save_text("$path.ack", "accepted") }'),
-        ]:
-            assert code.count(original) == 1, original
-            code = code.replace(original, replacement)
-        bridge.write_text(code, "utf8")
-        exe = home / "Slow.exe"
-        subprocess.run(["blood", "build", "blooddm.main", "-o", exe], cwd=src, check=True)
-        for name in ("before.bin", "during.bin", "after.bin", "lost.bin"):
-            # Each handoff starts with an empty queue. Closing the desktop
-            # drains delayed messages without a timer or a dialog click.
-            profile = home / Path(name).stem
-            profile.mkdir()
-            ledger = profile / "queue.json"
-            ledger.write_text(json.dumps(dict(folder=str(profile), chosen=True, jobs=[])))
-            expected = name != "before.bin"
-            names = [name] if expected else []
-            proc = launch(exe, profile)
+def relay(host, desktop, phase, response):
+    # Separate profiles let this adapter control when the real desktop sees
+    # the request. The initial window message finds no ticket in its profile.
+    ticket = wait(lambda: next(host.glob("incoming-*.json"), None))
+    if phase == "before":
+        assert not response.result()["accepted"]
+        assert not ticket.exists()
+        return
+
+    data = ticket.read_bytes()
+    number = int(ticket.stem.split("-")[1])
+    # The desktop takes an exclusive delete-on-close claim. An unrelated
+    # reader can also block cancellation but leaves the ticket in place.
+    access, flags = (0x80000000, 0x80) if phase == "locked" else (0x80010000, 0x04200080)
+    claim = _winapi.CreateFile(str(ticket), access, 0, 0, 3, flags, 0)
+    try:
+        if phase in ("during", "locked"):
+            time.sleep(5.5)
+            assert not response.done(), "Host cancelled an active claim"
+            if phase == "locked":
+                return
+        incoming = desktop / ticket.name
+        incoming.write_bytes(data)
+        assert u.PostMessageW(window(), 0x8004, number, 0)
+        ack = incoming.with_suffix(".json.ack")
+        wait(ack.exists)
+        assert ack.read_text() == "accepted"
+        shutil.copyfile(desktop / "queue.json", host / "queue.json")
+        ack.unlink()
+        if phase == "after":
+            time.sleep(5.5)
+            assert not response.done(), "Host cancelled a saved ticket"
+        if phase != "lost":
+            ticket.with_suffix(".json.ack").write_text("accepted")
+    finally:
+        _winapi.CloseHandle(claim)
+
+
+def fixture(exe):
+    u.PostMessageW.argtypes = u.SendMessageW.argtypes
+    with tempfile.TemporaryDirectory() as tmp, Origin() as server, ThreadPoolExecutor(1) as worker:
+        for phase in ("before", "during", "after", "lost", "locked"):
+            home = Path(tmp) / phase
+            host = home / "host"
+            host.mkdir(parents=True)
+            ledger = home / "queue.json"
+            ledger.write_text(json.dumps(dict(folder=str(home), chosen=True, jobs=[])))
+            name = phase + ".bin"
+            msg = dict(op="download", url=server.url+"/tiny", name=name)
+            expected = [] if phase in ("before", "locked") else [name]
+            proc = launch(exe, home)
             try:
-                result = reply(exe, profile, dict(op="download", url=server.url+"/tiny", name=name))
-                jobs = json.loads(ledger.read_text("utf8"))["jobs"]
-                assert result["accepted"] == expected, (name, result, jobs)
-                assert [j["name"] for j in jobs] == names, jobs
+                response = worker.submit(reply, exe, host, msg)
+                relay(host, home, phase, response)
+                assert response.result()["accepted"] == bool(expected)
+                assert [j["name"] for j in json.loads(ledger.read_text())["jobs"]] == expected
             finally:
                 close(proc)
-            stored = json.loads(ledger.read_text("utf8"))["jobs"]
-            assert [j["name"] for j in stored] == names, stored
-            assert not list(profile.glob("incoming-*"))
-            print(name, "accepted" if expected else "cancelled", flush=True)
+            assert [j["name"] for j in json.loads(ledger.read_text())["jobs"]] == expected
+            proc = launch(exe, home)
+            try:
+                if expected:
+                    wait(lambda: u.IsWindowVisible(ctrl(194)))
+                    assert name in text(190)
+                else:
+                    assert not u.IsWindowVisible(ctrl(194))
+            finally:
+                close(proc)
+            assert not list(home.rglob("incoming-*"))
+            print(phase, expected, flush=True)
 
 
 if __name__ == "__main__":
-    fixture()
+    fixture(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "dist" / "BloodDM.exe")

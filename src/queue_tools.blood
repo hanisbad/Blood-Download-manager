@@ -87,36 +87,14 @@ priv fn queue_choice(w: u64, id: u64, current: u64) -> u64 needs { Win } {
 priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
     let w = a.view.w
     let edit = Win.ctrl(w, 230)
-    let lines = caption(edit).split("\n")
-    let start = a.lib.jobs.len()
-    let names = Reservations {}
-    let error = ""
-    for i in 0..lines.len() {
-        let url = lines[i].trim()
-        if url.is_empty() { continue }
-        let .Some(ep) = endpoint(url) else {
-            error = tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","${i+1}")
-            break
-        }
-        let .Some(job) = prepare_job(mut a,url,suggested_name(ep.path),job_id(),mut names) else {
-            error = tr(w,"Could not reserve a file name for line {n}.").replace("{n}","${i+1}")
-            break
-        }
-        a.lib.jobs.push(move job)
-    }
-    // The scheduler runs after this command returns. Commit the entire list
-    // once, or restore the original queue and leave the input editable.
-    if error.is_empty() {
-        if a.lib.jobs.len() == start { error = "Enter at least one link." }
-        else {
-            persist(mut a)
-            if a.save_failed { error = "Could not save the queue. Check free space." }
-        }
+    let error = match admit_batch(mut a,caption(edit).split("\n")) {
+        .Added => ""
+        .Empty => "Enter at least one link."
+        .InvalidLink(line) => tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","$line")
+        .NoName(line) => tr(w,"Could not reserve a file name for line {n}.").replace("{n}","$line")
+        .SaveFailed => "Could not save the queue. Check free space."
     }
     if !error.is_empty() {
-        while a.lib.jobs.len() > start {
-            let _ = a.lib.jobs.pop() ?? break
-        }
         label(w, 233, error)
         Win.focus(edit)
         return

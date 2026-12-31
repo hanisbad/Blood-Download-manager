@@ -204,7 +204,8 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
             queue_command(mut a, msg.a, m)
         } else if msg.window == w && msg.code == BROWSER_TICKET && !a.closing {
             // A rejected browser handoff leaves the user's current work intact.
-            if !accept_ticket(mut a,msg.a) { continue }
+            if !receive_burst(mut a,msg.a) { continue }
+            present_burst(mut a)
             focus_handoff(a)
             dismiss_notice(a.view)
             a.view.bar = 0
@@ -323,7 +324,12 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     set_language(w,initial_language(root))
     let view = create_view(w, compact, lib)
     let a = App { lib, root, file: path, view, save_failed: load_failed, load_failed }
-    let handed_off = compact && accept_ticket(mut a,first_ticket(w))
+    // Acknowledge an already queued download as soon as the model is
+    // ready. If the host is still posting, check again before first paint.
+    let handed_off = compact && receive_burst(mut a,first_ticket(w))
+    create_controls(a.view,a.lib)
+    if compact && !handed_off { handed_off = receive_burst(mut a,first_ticket(w)) }
+    if handed_off { present_burst(mut a) }
     let m = Vec.new_linear<std.sync.Shared<Work>>()
     layout(a.view)
     refresh(mut a, m)

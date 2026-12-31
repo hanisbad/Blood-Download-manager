@@ -56,7 +56,7 @@ try {
     }
     $assets += Get-ChildItem -File -LiteralPath locales -Filter '*.json' | Where-Object Name -notin 'browser.json','guide.json' | ForEach-Object { "locales/$($_.Name)" }
     foreach ($file in $assets) { Copy-Item -LiteralPath $file -Destination "dist/$file" -Force }
-    $code = @('.gitignore','.gitattributes','PRODUCT.md','DESIGN.md','build.ps1','blood-lint.json','src/ui_scale.c','src/file_drag.c')
+    $code = @('.gitignore','.gitattributes','PRODUCT.md','DESIGN.md','GLOSSARY.md','build.ps1','blood-lint.json','src/ui_scale.c','src/file_drag.c')
     $code += 'workspace.blood'
     $code += Get-ChildItem -LiteralPath vendor/bloodbridge -File -Filter *.blood | ForEach-Object { "vendor/bloodbridge/$($_.Name)" }
     $code += @('vendor/bloodbridge/adapter.js','vendor/bloodbridge/bundle.mjs','vendor/bloodbridge/README.md')

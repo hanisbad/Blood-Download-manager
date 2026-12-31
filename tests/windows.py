@@ -1,4 +1,5 @@
 """Win32 test driver, restricted to Blood Download Manager's isolated test class."""
+from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as wt
 import os
@@ -127,6 +128,20 @@ def choose(folder=None, remember=False):
         click(192)
         assert u.SendMessageW(ctrl(192), 0xf0, 0, 0) == 1
     click(194)
+
+
+@contextmanager
+def unwritable_queue(home):
+    """Block atomic queue replacement without blocking ticket files."""
+    queue = home / "queue.json"
+    saved = queue.read_bytes()
+    queue.unlink()
+    queue.mkdir()
+    try:
+        yield
+    finally:
+        queue.rmdir()
+        queue.write_bytes(saved)
 
 
 def launch(exe, profile, onboard=True):
