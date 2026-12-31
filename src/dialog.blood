@@ -28,12 +28,14 @@ priv fn focus_link(w: u64, paste: bool) needs { Win, Shell } {
 priv fn submit_link(mut a: App) needs { Win, Disk, std.sys.Fs } {
     let edit = Win.ctrl(a.view.w, 103)
     let url = caption(edit).trim()
-    if !enqueue(mut a, url, "") {
+    let .Some(job) = prepare_link(mut a,url,"",job_id()) else {
         if desk(a.view) { label(a.view.w,337,"Enter a direct file link starting with https:// or http://.")
             Win.focus(edit) }
         else { inform(a.view.w,"Check the link","Enter a direct file link starting with https:// or http://.") }
         return
     }
+    a.lib.jobs.push(move job)
+    select_added(mut a.view)
     Win.set_text(edit, wide(""))
     persist(mut a)
     if desk(a.view) {

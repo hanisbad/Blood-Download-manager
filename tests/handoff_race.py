@@ -20,10 +20,11 @@ def fixture():
         for original, replacement in [
             ("for _i in 0..300 {", "for _i in 0..20 {"),
             ("ticket: u64) -> bool needs { Win, Disk,", "ticket: u64) -> bool needs { Native, Win, Disk,"),
-            ("ok: bool) -> bool needs { Disk,", "ok: bool) -> bool needs { Native, Disk,"),
-            ("    let claim = claim_ticket", '    let name = a.lib.jobs[0].name\n'
-             '    if name == "before.bin" { Native.sleep(1000) }\n    let claim = claim_ticket'),
+            ("pending: Option<Job>) -> bool needs { Disk,", "pending: Option<Job>) -> bool needs { Native, Disk,"),
+            ("    let accepted = commit_ticket", '    if msg.name == "before.bin" { Native.sleep(1000) }\n'
+             '    let accepted = commit_ticket'),
             ("        persist(mut a)\n        if !a.save_failed {",
+             '        let name = a.lib.jobs[0].name.clone()\n'
              '        if name == "during.bin" { Native.sleep(1000) }\n'
              '        persist(mut a)\n        if name == "after.bin" { Native.sleep(1000) }\n'
              '        if !a.save_failed {'),

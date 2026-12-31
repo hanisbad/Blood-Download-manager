@@ -65,12 +65,16 @@ function fixture(browser, overrides = {}) {
             messages.push(structuredClone({ op, ...payload }));
             if (!runtime.reply) return queueMicrotask(() => onDisconnect.emit());
           }
+          const error = !hello && runtime.operationError;
           const data = hello ? { host, session: 1 } : runtime.reply;
           const respond = () => onMessage.emit(decode(JSON.stringify({
-            v: 1, id, receipt: { key: idempotency_key }, ok: true, replayed: false, data
+            v: 1, id, receipt: { key: idempotency_key }, replayed: false,
+            ...(error ? { ok: false, error } : { ok: true, data })
           })));
-          if (hello && runtime.holdHello) runtime.releaseHello = respond;
-          else if (!hello && runtime.pending) runtime.pending.push(respond);
+          if (hello && runtime.holdHello) {
+            runtime.releaseHello = respond;
+            runtime.dropHello = () => onDisconnect.emit();
+          } else if (!hello && runtime.pending) runtime.pending.push(respond);
           else queueMicrotask(respond);
         }
       };
@@ -198,6 +202,33 @@ for (const browser of ['chrome', 'firefox']) {
     await Promise.all(burst);
     await tick();
     assert.equal(f.messages.length, 5);
+  });
+
+  test(browser + ' keeps a later request queued when an earlier handshake fails', async () => {
+    const f = fixture(browser);
+    await f.runtime.call('ping');
+    f.runtime.holdHello = true;
+    await Promise.all([f.runtime.call('ping'), f.runtime.call('ping')]);
+    f.runtime.pending = [];
+    const busy = f.runtime.call('ping');
+    await tick();
+    const [release] = f.runtime.pending;
+    delete f.runtime.pending;
+    const later = f.runtime.call('show');
+    f.runtime.holdHello = false;
+    await f.runtime.dropHello();
+    release();
+    await busy;
+    assert.equal((await later).accepted, true);
+    assert.equal(f.messages.filter(m => m.op === 'show').length, 1);
+  });
+
+  test(browser + ' never sends a flat retry for an error after dispatch', async () => {
+    const f = fixture(browser);
+    f.runtime.operationError = { code: 'UNSUPPORTED_SESSION', message: 'Operation failed' };
+    assert.deepEqual(await f.download(), ['pause', 'resume']);
+    assert.equal(f.runtime.legacy, 0);
+    assert.equal(f.messages.length, 1);
   });
 
   test(browser + ' reuses BloodBridge and never replays after a lost reply', async () => {

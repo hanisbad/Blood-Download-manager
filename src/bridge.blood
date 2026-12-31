@@ -1,5 +1,7 @@
 namespace blooddm
 
+priv const BROWSER_TICKET: u32 = 0x8004
+
 @repr(C)
 priv struct DesktopProcess {
     process: u64 = 0
@@ -52,6 +54,10 @@ priv struct Incoming {
 
 priv fn profile_path(profile: str) -> str needs { std.sys.Env } {
     if profile.is_empty() { local_path(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Blood Download Manager") } else { profile.clone() }
+}
+
+priv fn desktop_class(profile: str) -> str {
+    if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
 }
 
 priv fn rejected_mime(raw: str) -> bool {
@@ -144,7 +150,7 @@ priv fn start_desktop(class_name: str, compact: bool) -> u64 needs { Bridge, Nat
 
 priv fn deliver(msg: Incoming) -> bool needs { Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
     let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
-    let class_name = if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
+    let class_name = desktop_class(profile)
     if msg.op == "show" {
         let w = start_desktop(class_name, false)
         if w == 0 { return false }
@@ -177,7 +183,7 @@ priv fn deliver(msg: Incoming) -> bool needs { Bridge, Native, Shell, Win, Disk,
     }
     let saved = handoff_event("Local\\BloodDM.Ticket.$ticket")
     defer { if saved != 0 { Disk.close(saved) } }
-    if Bridge.post_checked(w, 0x8004, ticket, 0) == 0 { return false }
+    if Bridge.post_checked(w, BROWSER_TICKET, ticket, 0) == 0 { return false }
     for _i in 0..300 {
         if exists(ack) {
             let answer = read_text(ack)
@@ -233,7 +239,7 @@ priv fn browser_call(q: bridge.Request) -> bridge.Reply needs { Bridge, Native, 
         return bridge.failure("bad_payload", "Expected a download URL, name and size")
     }
     if q.payload.len() != (if q.payload.get_view("favicon").is_some() { 4 } else { 3 }) ||
-        (!data.favicon.is_empty() && data.favicon.len() != 1368) {
+        (!data.favicon.is_empty() && data.favicon.len() != FAVICON_LENGTH) {
         return bridge.failure("bad_payload", "Unexpected download fields")
     }
     let msg = Incoming { op: "download", url: data.url, name: data.name, size: data.size, favicon: data.favicon }
@@ -263,16 +269,18 @@ priv fn claim_ticket(path: str) -> u64 needs { Disk } {
 
 // Hold the ticket only for the queue write and its acknowledgement.
 // Destination checks and window activation may take arbitrarily long.
-priv fn commit_ticket(mut a: App, path: str, ok: bool) -> bool needs { Disk, std.sys.Fs } {
+priv fn commit_ticket(mut a: App, path: str, move pending: Option<Job>) -> bool needs { Disk, std.sys.Fs } {
     let claim = claim_ticket(path)
     if claim == std.u64.MAX { return false }
     defer Disk.close(claim)
-    if ok {
+    if move pending is .Some(job) {
+        a.lib.jobs.push(move job)
         persist(mut a)
         if !a.save_failed {
             let _ = save_text("$path.ack", "accepted")
             return true
         }
+        let _ = a.lib.jobs.pop() ?? return false
     }
     let _ = save_text("$path.ack", "declined")
     false
@@ -283,35 +291,28 @@ priv fn accept_ticket(mut a: App, ticket: u64) -> bool needs { Win, Disk, std.sy
     let path = local_path(a.root, "incoming-$ticket.json")
     let msg = std.json.decode<Incoming>(read_text(path)) ?? Incoming { op: "" }
     if msg.op != "download" { return false }
-    // Acknowledge a persisted, unscheduled job. Waiting for the user here
-    // would time out the extension and make Chrome start a second copy.
-    let old_filter = a.view.filter
-    let old_select = a.view.select_new
-    let ok = enqueue(mut a, msg.url, msg.name)
-    if ok {
-        // The extension supplies a fixed-size pixel buffer. Never follow an
-        // icon URL or store the browser's referring page in the library.
-        let index = a.lib.jobs.len()-1
-        a.lib.jobs[index].id = ticket
-        a.lib.jobs[index].total = msg.size
-        if msg.favicon.len() == 1368 {
-            a.lib.jobs[index].favicon = msg.favicon.clone()
-        }
+    let pending = prepare_link(mut a,msg.url,msg.name,ticket).map { move job =>
+        job.total = msg.size
+        if msg.favicon.len() == FAVICON_LENGTH { job.favicon = msg.favicon.clone() }
+        job
     }
-    let accepted = commit_ticket(mut a,path,ok)
+    let accepted = commit_ticket(mut a,path,move pending)
     notify_host("Local\\BloodDM.Ticket.$ticket")
     if !accepted {
-        if !ok { return false }
-        let _ = a.lib.jobs.pop() ?? Job { id: 0, url: "", folder: "", name: "" }
-        a.view.filter = old_filter
-        a.view.select_new = old_select
         if a.save_failed { persist(mut a) }
         return false
     }
-    // A failed queue write must leave an already-open Settings page untouched.
-    // Only a cold browser launch starts compact. Preserve the existing frame.
+    select_added(mut a.view)
     received(mut a.view, a.lib.jobs.len())
     true
+}
+
+// Leave WM_QUIT in the queue if it takes precedence over the ticket filter.
+priv fn first_ticket(w: u64) -> u64 needs { Win } {
+    let first = Message {}
+    if Win.peek(mut first,w,BROWSER_TICKET,BROWSER_TICKET,0) == 0 || first.code != BROWSER_TICKET { return 0 }
+    if Win.peek(mut first,w,BROWSER_TICKET,BROWSER_TICKET,1) == 0 { return 0 }
+    first.a
 }
 
 priv fn focus_handoff(a: App) needs { Win } {

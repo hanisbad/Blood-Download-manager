@@ -202,7 +202,7 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
             record_release(mut a,move version)
         } else if msg.window == w && msg.code == 0x113 && (msg.a == 7 || msg.a == 8) && !a.closing {
             queue_command(mut a, msg.a, m)
-        } else if msg.window == w && msg.code == 0x8004 && !a.closing {
+        } else if msg.window == w && msg.code == BROWSER_TICKET && !a.closing {
             // A rejected browser handoff leaves the user's current work intact.
             if !accept_ticket(mut a,msg.a) { continue }
             focus_handoff(a)
@@ -275,7 +275,7 @@ priv fn loop_ui(mut a: App, work: std.sync.Channel<std.sync.Shared<Work>>, resul
 priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, Disk, Native, Http, Events, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.sys.Threads } {
     if Win.per_monitor(-4) == 0 { let _ = Win.aware() }
     let profile = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
-    let class_name = if profile.is_empty() { "BloodDM.Main.v1" } else { "BloodDM.Test.v1" }
+    let class_name = desktop_class(profile)
     let mutex = Bridge.mutex(0, 0, wide("Local\\$class_name"))
     let already_running = Bridge.error() == 183
     if mutex == 0 { return 2 }
@@ -323,13 +323,7 @@ priv fn launch(compact: bool) -> u8 needs { Registry, Bridge, Win, Gdi, Shell, D
     set_language(w,initial_language(root))
     let view = create_view(w, compact, lib)
     let a = App { lib, root, file: path, view, save_failed: load_failed, load_failed }
-    // The host can post as soon as the window exists. Save a waiting
-    // handoff before painting the empty view or starting worker threads.
-    // Later arrivals follow the same ticket protocol in loop_ui.
-    let first = Message {}
-    let handed_off = compact && Win.peek(mut first,w,0x8004,0x8004,0) != 0 &&
-        first.code == 0x8004 && Win.peek(mut first,w,0x8004,0x8004,1) != 0 &&
-        accept_ticket(mut a,first.a)
+    let handed_off = compact && accept_ticket(mut a,first_ticket(w))
     let m = Vec.new_linear<std.sync.Shared<Work>>()
     layout(a.view)
     refresh(mut a, m)

@@ -1,5 +1,8 @@
 namespace blooddm
 
+// Base64 length of a 16×16 RGBA icon from the browser.
+priv const FAVICON_LENGTH: u64 = 1368
+
 priv struct Endpoint {
     host: str
     port: u16

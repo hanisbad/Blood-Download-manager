@@ -89,19 +89,20 @@ priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
     let edit = Win.ctrl(w, 230)
     let lines = caption(edit).split("\n")
     let start = a.lib.jobs.len()
-    let filter = a.view.filter
-    let category = a.view.category
-    let selected_new = a.view.select_new
     let names = Reservations {}
     let error = ""
     for i in 0..lines.len() {
         let url = lines[i].trim()
         if url.is_empty() { continue }
-        if !enqueue_link(mut a,url,"",mut names) {
-            error = if endpoint(url).is_none() { tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","${i+1}") }
-                else { tr(w,"Could not reserve a file name for line {n}.").replace("{n}","${i+1}") }
+        let .Some(ep) = endpoint(url) else {
+            error = tr(w,"Line {n} needs an HTTP or HTTPS link.").replace("{n}","${i+1}")
             break
         }
+        let .Some(job) = prepare_job(mut a,url,suggested_name(ep.path),job_id(),mut names) else {
+            error = tr(w,"Could not reserve a file name for line {n}.").replace("{n}","${i+1}")
+            break
+        }
+        a.lib.jobs.push(move job)
     }
     // The scheduler runs after this command returns. Commit the entire list
     // once, or restore the original queue and leave the input editable.
@@ -114,15 +115,13 @@ priv fn submit_batch(mut a: App) needs { Win, Disk, std.sys.Fs } {
     }
     if !error.is_empty() {
         while a.lib.jobs.len() > start {
-            let _ = a.lib.jobs.pop() ?? Job { id: 0, url: "", folder: "", name: "" }
+            let _ = a.lib.jobs.pop() ?? break
         }
-        a.view.filter = filter
-        a.view.category = category
-        a.view.select_new = selected_new
         label(w, 233, error)
         Win.focus(edit)
         return
     }
+    select_added(mut a.view)
     a.view.category = 0
     Win.set_text(edit, wide(""))
     navigate(mut a.view, 0)

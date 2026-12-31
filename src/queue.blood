@@ -126,28 +126,25 @@ priv fn directory(folder: str) -> bool needs { Disk } {
     attrs != std.u32.MAX && attrs & 16 != 0
 }
 
-priv fn enqueue(mut a: App, url: str, suggested: str) -> bool needs { Disk } {
-    let names = Reservations {}
-    enqueue_link(mut a,url,suggested,mut names)
-}
-
-priv fn enqueue_link(mut a: App, url: str, suggested: str, mut names: Reservations) -> bool needs { Disk } {
-    let .Some(ep) = endpoint(url) else { return false }
+priv fn prepare_link(mut a: App, url: str, suggested: str, id: u64) -> Option<Job> needs { Disk } {
+    let .Some(ep) = endpoint(url) else { return .None }
     let original = if suggested.is_empty() { suggested_name(ep.path) } else { sanitize_name(suggested) }
-    enqueue_source(mut a,url,original,"",0,mut names)
+    let names = Reservations {}
+    prepare_job(mut a,url,original,id,mut names)
 }
 
-priv fn enqueue_source(mut a: App, url: str, original: str, bt_id: str, total: u64, mut names: Reservations) -> bool needs { Disk } {
+priv fn prepare_job(mut a: App, url: str, original: str, id: u64, mut names: Reservations) -> Option<Job> needs { Disk } {
     if names.folder.is_empty() && !directory(a.session_folder) { a.session_folder = "" }
     let ask = a.session_folder.is_empty()
     let folder = if ask { a.lib.folder.clone() } else { a.session_folder.clone() }
     let name = if ask { original.clone() } else { available_name(mut names,a.lib, folder, original) }
-    if name.is_empty() { return false }
-    a.lib.jobs.push(Job { id: job_id(), url: url.clone(), name, folder, bt_id: bt_id.clone(), total,
-        state: if ask { "Choose folder" } else { "Queued" } })
-    a.view.filter = 0
-    a.view.select_new = true
-    true
+    if name.is_empty() { return .None }
+    .Some(Job { id, url: url.clone(), name, folder, state: if ask { "Choose folder" } else { "Queued" } })
+}
+
+priv fn select_added(mut v: View) {
+    v.filter = 0
+    v.select_new = true
 }
 
 // Session preferences never go into Library. Later parks just this file.

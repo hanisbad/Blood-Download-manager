@@ -316,7 +316,7 @@ priv fn matches(job: Job, filter: u64) -> bool {
 priv struct SiteIcon { pixels: str, icon: u64 }
 
 priv fn site_icon(mut v: View, encoded: str) -> u64 needs { Win } {
-    if encoded.len() != 1368 { return 0 }
+    if encoded.len() != FAVICON_LENGTH { return 0 }
     for site in v.sites {
         if site.pixels == encoded { return site.icon }
     }

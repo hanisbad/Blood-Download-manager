@@ -412,6 +412,22 @@ test "literal filenames preserve percent signs, extensions and exact ETA boundar
     assert clean.len() <= 160 && clean.ends_with(".pdf")
     assert eta_seconds(0, 1000) == 0 && eta_seconds(59000, 1000) == 59 && eta_seconds(59001, 1000) == 60
     assert eta_seconds(1, 1000) == 1 && eta_seconds(3600000, 1000) == 3600
+}
+
+test "browser registration matches only the intended extension and executable" {
+    let exe = "C:\\My Apps\\BloodDM.exe"
+    let chrome = std.json.encode(browser_manifest(exe,false))
+    let firefox = std.json.encode(browser_manifest(exe,true))
+    assert chrome.contains("macpeeljecjfhgmoalgpfckgnjemkdfb") && !chrome.contains("allowed_extensions")
+    assert firefox.contains("blooddm@example.invalid") && !firefox.contains("allowed_origins")
+    assert matches_host(chrome,exe,false) && !matches_host(chrome,exe,true)
+    assert matches_host(firefox,exe,true) && !matches_host(firefox,exe,false)
+    assert !matches_host(chrome,"C:\\other.exe",false)
+    let extra = browser_manifest(exe,true)
+    extra.allowed_extensions.push("other@example.invalid")
+    assert !matches_host(std.json.encode(extra),exe,true)
+    assert browser_key(false) == "Software\\Google\\Chrome\\NativeMessagingHosts\\org.blooddm.bridge"
+    assert browser_key(true) == "Software\\Mozilla\\NativeMessagingHosts\\org.blooddm.bridge"
     let ok_manifest = "{\"name\":\"org.blooddm.bridge\",\"description\":\"Blood Download Manager\",\"type\":\"stdio\",\"path\":\"C:\\\\app.exe\",\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}"
     let blank_desc = "{\"name\":\"org.blooddm.bridge\",\"description\":\"   \",\"type\":\"stdio\",\"path\":\"C:\\\\app.exe\",\"allowed_origins\":[\"chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/\"]}"
     assert matches_host(ok_manifest, "C:\\app.exe", false)

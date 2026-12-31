@@ -1,6 +1,6 @@
 Package {
     name: "blooddm"
-    version: "0.6.4"
+    version: "0.6.5"
     entry: "blooddm.main"
     deps: [Dep { name: "bridge", allow_ffi: true }]
     windows: Windows { product: "Blood Download Manager", description: "Blood Download Manager", icon: "assets/blooddm.ico" }

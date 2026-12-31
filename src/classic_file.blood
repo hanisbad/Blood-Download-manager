@@ -82,10 +82,14 @@ priv fn open_torrent(mut a: App, browse_file: bool) needs { Win, Shell, Disk, st
         return
     }
     let names = Reservations {}
-    if !enqueue_source(mut a,value,name,hash,io.total,mut names) {
+    let .Some(job) = prepare_job(mut a,value,name,job_id(),mut names) else {
         inform(w,"Could not add torrent","Choose another download folder and try again.")
         return
     }
+    job.bt_id = move hash
+    job.total = io.total
+    a.lib.jobs.push(move job)
+    select_added(mut a.view)
     clear_desk_filter(mut a.view)
     label(w,103,"")
     a.view.bar = 0
