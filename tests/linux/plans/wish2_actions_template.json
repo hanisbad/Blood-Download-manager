@@ -1,0 +1,64 @@
+{
+  "note": "TEMPLATE for the real Linux desktop. Coordinates and key bindings must be filled in by the builder from the Linux UI layout and recorded here. Steps must cover pause/resume, add URL, sort, resize and the save dialog, totalling at least 200 actions.",
+  "steps": [
+    {
+      "do": "key",
+      "key": "ctrl+n",
+      "expect": "shot_changes",
+      "covers": "add URL opens"
+    },
+    {
+      "do": "key",
+      "key": "Escape",
+      "expect": "shot_changes",
+      "covers": "add URL dismissed"
+    },
+    {
+      "do": "click",
+      "x": "PAUSE_X",
+      "y": "PAUSE_Y",
+      "expect": "shot_changes",
+      "covers": "pause"
+    },
+    {
+      "do": "click",
+      "x": "PAUSE_X",
+      "y": "PAUSE_Y",
+      "expect": "shot_changes",
+      "covers": "resume"
+    },
+    {
+      "do": "click",
+      "x": "SORT_HEADER_X",
+      "y": "SORT_HEADER_Y",
+      "expect": "shot_changes",
+      "covers": "sort"
+    },
+    {
+      "do": "resize",
+      "w": 1100,
+      "h": 520,
+      "expect": "window_size",
+      "covers": "resize"
+    },
+    {
+      "do": "resize",
+      "w": 980,
+      "h": 440,
+      "expect": "window_size",
+      "covers": "resize back"
+    },
+    {
+      "do": "key",
+      "key": "ctrl+v",
+      "expect": "shot_changes",
+      "covers": "paste opens save dialog (clipboard preloaded with a URL)"
+    },
+    {
+      "do": "key",
+      "key": "Escape",
+      "expect": "shot_changes",
+      "covers": "save dialog cancel"
+    }
+  ]
+}

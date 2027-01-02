@@ -45,7 +45,14 @@ $cm = Get-ChildItem "$base\downloads\tools\cmake-*\*\bin\cmake.exe" -File |
     Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 if (!$cm) { $cm = (Get-Command cmake.exe).Source }
 $build = "$Cache\build\peer"
-& $cm -S $PSScriptRoot -B $build -G 'Visual Studio 17 2022' -A x64 `
+# windows-latest is Visual Studio 2026. Keep Visual Studio 2022 for older images.
+$generator = 'Visual Studio 17 2022'
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (Test-Path -LiteralPath $vswhere) {
+    $vsVersion = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+    if ($vsVersion -match '^18\.') { $generator = 'Visual Studio 18 2026' }
+}
+& $cm -S $PSScriptRoot -B $build -G $generator -A x64 `
     "-DCMAKE_TOOLCHAIN_FILE=$base\scripts\buildsystems\vcpkg.cmake" `
     "-DVCPKG_OVERLAY_TRIPLETS=$tripletDir" '-DVCPKG_TARGET_TRIPLET=x64-blood' `
     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'

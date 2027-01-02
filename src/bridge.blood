@@ -197,7 +197,7 @@ priv fn browser_call(q: bridge.Request, session: u64) -> bridge.Reply needs { Br
     bridge.success(Handoff { accepted: deliver(msg,session) })
 }
 
-priv fn native_message(host: bridge.Host) -> u8 needs { bridge.Pipe, Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
+priv fn native_message(host: bridge.Host) -> u8 needs { bridge.Pipe, std.sys.Stdio, Bridge, Native, Shell, Win, Disk, Http, std.sys.Env, std.sys.Fs } {
     let body = bridge.first_frame()
     // Reuse WinHTTP setup across probes on one native port. Each request
     // still disables cookies and checks the individual response.
