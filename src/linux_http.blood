@@ -1,0 +1,38 @@
+namespace blooddm
+
+priv shareable extern service Curl {
+    fn init() -> i32 = "bdm_curl_init"
+    fn probe(@ptr url: [u8], ulen: u32, @ptr mut size: [i64], @ptr mut status: [i32], @ptr mut ranges: [i32]) -> i32 = "bdm_curl_probe"
+    fn fetch(@ptr url: [u8], ulen: u32, @ptr path: [u8], plen: u32, start: i64, end: i64, expect: i32) -> i64 = "bdm_curl_fetch"
+    fn publish(@ptr stage: [u8], slen: u32, @ptr dest: [u8], dlen: u32) -> i32 = "bdm_publish"
+}
+
+@derive(Copy)
+priv struct Probe {
+    size: i64
+    status: i32
+    ranges: bool
+}
+
+priv fn curl_probe(url: str) -> Option<Probe> needs { Curl } {
+    let ub = std.bytes.of_str(url)
+    let size = Vec.filled<i64>(1, -1)
+    let status = Vec.filled<i32>(1, 0)
+    let ranges = Vec.filled<i32>(1, 0)
+    let rc = Curl.probe(ub.view_of(), ub.len().to_u32(), mut size.items.slice_mut(0, 1),
+        mut status.items.slice_mut(0, 1), mut ranges.items.slice_mut(0, 1))
+    if rc != 0 { return .None }
+    .Some(Probe { size: size[0], status: status[0], ranges: ranges[0] != 0 })
+}
+
+priv fn curl_fetch(url: str, path: str, start: i64, end: i64, expect: i32) -> i64 needs { Curl } {
+    let ub = std.bytes.of_str(url)
+    let pb = std.bytes.of_str(path)
+    Curl.fetch(ub.view_of(), ub.len().to_u32(), pb.view_of(), pb.len().to_u32(), start, end, expect)
+}
+
+priv fn curl_publish(stage: str, dest: str) -> bool needs { Curl } {
+    let sb = std.bytes.of_str(stage)
+    let db = std.bytes.of_str(dest)
+    Curl.publish(sb.view_of(), sb.len().to_u32(), db.view_of(), db.len().to_u32()) == 0
+}

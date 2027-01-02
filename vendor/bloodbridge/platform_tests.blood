@@ -1,0 +1,79 @@
+namespace bridge
+
+priv fn folders(flavor: std.path.PathFlavor, base: str) -> str {
+    let .Some(root) = root_path(flavor, base) else { return "refused" }
+    let text = root.start.clone()
+    for part in root.parts { text.push("[$part]") }
+    text
+}
+
+test "data roots are absolute and free of aliases on either system" {
+    assert folders(.Windows, "C:\\Users\\a b\\Data\\\\") == "C:\\[Users][a b][Data]"
+    assert folders(.Windows, "d:/one\\two/") == "d:\\[one][two]"
+    for base in ["", "C:", "C:\\", "C:\\\\", "C:x\\y", "\\\\server\\share", "\\x\\y", "/home/a", "x\\y", "1:\\xy",
+        "C:\\a\\..\\b", "C:\\a.\\b", "C:\\a \\b", "C:\\a:b"] {
+        assert folders(.Windows, base) == "refused"
+    }
+    assert folders(.Posix, "/home/a b/.local/share//BloodBridge/") == "/[home][a b][.local][share][BloodBridge]"
+    assert folders(.Posix, "/a/b\\c: .") == "/[a][b\\c: .]"
+    for base in ["", "/", "//", "a/b", "./a", "~/a", "/a/../b", "/a/./b", "C:\\a"] {
+        assert folders(.Posix, base) == "refused"
+    }
+}
+
+test "the Linux default follows the XDG data folder" {
+    assert xdg_data("/data", "/home/a") == "/data/BloodBridge"
+    assert xdg_data("relative", "/home/a") == "/home/a/.local/share/BloodBridge"
+    assert xdg_data("", "/home/a/") == "/home/a/.local/share/BloodBridge"
+    assert xdg_data("", "").is_empty()
+    assert xdg_data("", "home").is_empty()
+}
+
+test "child paths use the native separator" {
+    if std.os.target() is .Windows {
+        assert child_path(child_path("C:\\", "a"), "b.txt") == "C:\\a\\b.txt"
+    } else {
+        assert child_path(child_path("/", "a"), "b.txt") == "/a/b.txt"
+    }
+}
+
+test "Firefox on Linux passes a POSIX manifest path" {
+    let host = Host { name: "org.sample", chromium: "abc", firefox: "a@b" }
+    assert allowed(host, ["/home/a b/.mozilla/native-messaging-hosts/org.sample.json", "a@b"])
+    assert !allowed(host, ["/home/a/.mozilla/native-messaging-hosts/org.sample.json", "x@b"])
+    assert !allowed(host, ["/home/a/evilorg.sample.json", "a@b"])
+    assert !allowed(host, ["org.sample.json", "a@b"])
+}
+
+priv fn packet(body: str) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(body.len() + 4)
+    bytes.push_u32_le(body.len().to_u32())
+    bytes.push_str(body)
+    bytes.into_vec()
+}
+
+test "frames keep every byte, including newline and carriage return lengths" {
+    for n in [10u64, 13, 26, 2570, 2573, 3338, 3341, 60000] {
+        let body = std.text.repeat("\n\r\u{1a}x", n)[0..n].clone()
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed(packet(body).view_of())
+            assert frame_length(read_exact(4).view_of()) == n
+            let text = std.text.from_utf8_slice(read_exact(n).view_of()) ?? ""
+            assert text == body
+            assert read_exact(4).is_empty()
+            assert write_frame(body) == 0
+            assert std.sys.Stdio.Capture.stdout_bytes() == packet(body)
+        }
+    }
+}
+
+test "a truncated frame is short and a closed reply pipe is an error" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed([5u8, 0, 0, 0, 65, 66])
+        assert read_exact(4).len() == 4
+        assert read_exact(5) == [65u8, 66]
+        assert write_frame(std.text.repeat("x", MAX_REPLY + 1)) == 1
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+    }
+    provide { std.sys.Stdio.BrokenPipe } { assert write_frame("{}") == 1 }
+}

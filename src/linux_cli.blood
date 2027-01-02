@@ -1,0 +1,145 @@
+namespace blooddm
+
+priv fn linux_join(dir: str, name: str) -> str {
+    if dir.is_empty() || dir == "." { return name.clone() }
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}
+
+priv fn linux_split(path: str) -> (str, str) {
+    let cut = path.len()
+    loop (i: u64 = 0) {
+        if i >= path.len() { break }
+        if path.byte(i) == 47 { cut = i }
+        continue(i + 1)
+    }
+    if cut == path.len() { return (".", path.clone()) }
+    let folder = if cut == 0 { "/" } else { path[0..cut].clone() }
+    (folder, path[cut+1..path.len()].clone())
+}
+
+priv fn linux_exists(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(path)) is .Ok(_)
+}
+
+priv fn linux_remove(path: str) needs { std.sys.Fs } {
+    if (try std.sys.Fs.remove(path)).is_err() { return }
+}
+
+priv fn linux_sha256(path: str) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return ""
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let h = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? return ""
+        if n == 0 { break }
+        h.update(buf.view_of())
+    }
+    std.enc.hex_32(h.finish())
+}
+
+priv fn linux_fail_clean(stage: str) -> u8 needs { std.sys.Fs } {
+    linux_remove(stage)
+    1
+}
+
+priv fn linux_download(url: str, dest: str, limit: u64, want: str) -> u8
+    needs { Curl, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if linux_exists(dest) {
+        let _ = std.sys.Stdio.write_out("Could not save the file. Check the folder and free space.\n") ?? ()
+        return 1
+    }
+    let (folder, name) = linux_split(dest)
+    if name.is_empty() { return 2 }
+    if folder != "." && folder != "/" {
+        let st = std.sys.Fs.lstat(folder) ?? {
+            let _ = std.sys.Stdio.write_out("Could not save the file. Check the folder and free space.\n") ?? ()
+            return 1
+        }
+        if st.kind != .Dir { return 1 }
+    }
+    let .Some(probe) = curl_probe(url) else {
+        let _ = std.sys.Stdio.write_out("Connection interrupted. Check the link and try again.\n") ?? ()
+        return 1
+    }
+    if probe.status != 200 && probe.status != 206 {
+        let _ = std.sys.Stdio.write_out("Connection interrupted. Check the link and try again.\n") ?? ()
+        return 1
+    }
+    let id = std.perf.now_ns()
+    let stage = linux_join(folder, ".blooddm-$id.part")
+    if linux_exists(stage) { linux_remove(stage) }
+    let created = std.sys.Fs.open(stage, .ReadWriteCreateNew) ?? {
+        let _ = std.sys.Stdio.write_out("Could not save the file. Check the folder and free space.\n") ?? ()
+        return 1
+    }
+    if (try std.sys.Fs.close(move created)).is_err() { return linux_fail_clean(stage) }
+
+    let ranged = probe.ranges && probe.size > 0
+    let total = if probe.size > 0 { probe.size.to_u64() } else { 0 }
+    let ok = std.sync.Atomic.new<u64>(1)
+    if ranged {
+        if total > 0 {
+            let sized = std.sys.Fs.open(stage, .ReadWrite) ?? return linux_fail_clean(stage)
+            let truncated = (try std.sys.Fs.truncate(sized, total)).is_ok()
+            let closed = (try std.sys.Fs.close(move sized)).is_ok()
+            if !truncated || !closed { return linux_fail_clean(stage) }
+        }
+        let nworkers = if total < limit * 65536 { 1 } else { limit }
+        let chunk = if nworkers == 0 { total } else { total / nworkers }
+        let starts = Vec.filled<i64>(nworkers, 0)
+        let ends = Vec.filled<i64>(nworkers, 0)
+        for i in 0..nworkers {
+            starts[i] = (i * chunk).to_i64()
+            ends[i] = if i == nworkers - 1 { (total - 1).to_i64() } else { ((i + 1) * chunk - 1).to_i64() }
+        }
+        let shared_url = url.clone()
+        let shared_stage = stage.clone()
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for i in 0..nworkers {
+                let s0 = starts[i]
+                let e0 = ends[i]
+                tasks.push(fork {
+                    if curl_fetch(shared_url.clone(), shared_stage.clone(), s0, e0, 206) < 0 { ok.store(0, .Release) }
+                })
+            }
+            for t in move tasks { t.join_ok() }
+        }
+        if ok.load(.Acquire) == 0 {
+            // A server that advertised ranges and then refused them still gets one full GET.
+            linux_remove(stage)
+            let again = std.sys.Fs.open(stage, .ReadWriteCreateNew) ?? return 1
+            if (try std.sys.Fs.close(move again)).is_err() { return linux_fail_clean(stage) }
+            if curl_fetch(url, stage, -1, -1, 200) < 0 { return linux_fail_clean(stage) }
+        }
+    } else {
+        if curl_fetch(url, stage, -1, -1, 200) < 0 { return linux_fail_clean(stage) }
+    }
+
+    let digest = linux_sha256(stage)
+    if digest.is_empty() { return linux_fail_clean(stage) }
+    if !want.is_empty() && digest != want {
+        let _ = std.sys.Stdio.write_out("The downloaded bytes failed the SHA-256 check.\n") ?? ()
+        return linux_fail_clean(stage)
+    }
+    if linux_exists(dest) { return linux_fail_clean(stage) }
+    if !curl_publish(stage, dest) { return linux_fail_clean(stage) }
+    let size = (std.sys.Fs.lstat(dest) ?? return 1).len
+    let _ = std.sys.Stdio.write_out("Finished | $size bytes | sha256=$digest\n") ?? ()
+    0
+}
+
+priv fn linux_cli(args: Vec<str>) -> u8 needs { Curl, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 3 || args.len() > 5 || args[0] != "--get" {
+        let _ = std.sys.Stdio.write_out("Blood Download Manager --get URL PATH [1-32] [sha256]\n") ?? ()
+        return 2
+    }
+    let limit = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 32 }
+    if limit < 1 || limit > 32 { return 2 }
+    let checksum = if args.len() > 4 { std.text.ascii_lower_str(args[4]) } else { "" }
+    if !checksum.is_empty() && !digest_text(checksum) { return 2 }
+    if args[2].is_empty() || endpoint(args[1]).is_none() { return 2 }
+    linux_download(args[1], args[2], limit, checksum)
+}
