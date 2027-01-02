@@ -20,7 +20,20 @@ jobs:
     env:
       BDM_BIN: ${{ github.workspace }}/dist/linux/blooddm
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses SHA-256 object IDs. actions/checkout runs `git init`
+      # with the default SHA-1 format, and the fetch of the PR merge commit fails.
+      - name: Check out SHA-256 repository
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout --detach FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -55,7 +68,18 @@ jobs:
       BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
       GDK_BACKEND: x11
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out SHA-256 repository
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout --detach FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -95,7 +119,18 @@ jobs:
       BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
       GDK_BACKEND: x11
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out SHA-256 repository
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout --detach FETCH_HEAD
       - name: Build Linux desktop
         run: bash tests/linux/wish1_build.sh
       - name: W2-1 median external first frame < 150 ms over 5 runs
@@ -106,7 +141,18 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out SHA-256 repository
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout --detach FETCH_HEAD
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
