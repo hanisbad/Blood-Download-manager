@@ -228,41 +228,35 @@ jobs:
               try_start(0, home)
               try_start(0x01000000, home)
               msg = {"op": "download", "url": server.url + "/range/photos.zip", "name": "photos.zip", "size": len(BODY)}
-              print("cold", json.dumps(reply(exe, home, msg)))
+              data = json.dumps(msg).encode()
+              from struct import pack
+              host = subprocess.Popen([exe, "chrome-extension://macpeeljecjfhgmoalgpfckgnjemkdfb/", "--parent-window=0"],
+                                      env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              host.stdin.write(pack("<I", len(data)) + data)
+              host.stdin.close()
+              seen = []
+              end = time.time() + 6
+              while time.time() < end and host.poll() is None:
+                  seen.append((round(time.time(), 2), window(), u.FindWindowW("BloodDM.Main.v1", "Blood Download Manager"),
+                               subprocess.run(["tasklist", "/FI", "IMAGENAME eq BloodDM.exe"], capture_output=True, text=True).stdout.count("BloodDM.exe")))
+                  time.sleep(0.2)
+              out, err = host.communicate(timeout=10)
+              print("host rc", host.returncode, "stdout", out, "stderr", err)
+              print("seen", seen)
               print("requests", server.requests)
               print("after cold window", window(), "files", list(home.glob("*")))
               print("main window", u.FindWindowW("BloodDM.Main.v1", "Blood Download Manager"))
               print(subprocess.run(["tasklist", "/FI", "IMAGENAME eq BloodDM.exe"], capture_output=True, text=True).stdout)
               subprocess.run(["taskkill", "/IM", "BloodDM.exe", "/F"], capture_output=True)
-          with tempfile.TemporaryDirectory() as tmp:
-              jobs = [dict(id=i, name=f"Notes {i}.pdf", state="Finished", url="", folder=tmp, total=100, done=100) for i in range(1, 6)]
-              Path(tmp, "queue.json").write_text(json.dumps(dict(folder=tmp, jobs=jobs, chosen=True, classic=True, dark=True)))
-              proc = launch(exe, tmp)
-              try:
-                  wait(lambda: classic() and "Notes" in __import__("windows").row())
-                  print("dpi", u.GetDpiForWindow(window()), "classic", classic(), "frame", bounds(window()))
-                  print("167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)), "status", text(125))
-                  dpi = 96
-                  px = lambda n: (n*dpi+60)//120
-                  width, height = (630*dpi+48)//96, (360*dpi+48)//96
-                  rect = wt.RECT(0, 0, width, height)
-                  u.SendMessageW(window(), 0x2e0, dpi * 65537, ctypes.addressof(rect))
-                  print("setpos", u.SetWindowPos(window(), 0, 0, 0, width, height, 0x414), "frame", bounds(window()))
-                  right_gap = 0 if classic() else (8*dpi+48)//96
-                  try:
-                      wait(lambda: bounds(ctrl(167))[2] == width-right_gap)
-                      print("resize_at wait ok", bounds(window()), "167", bounds(ctrl(167)))
-                  except Exception as e:
-                      print("resize_at wait fail", e, bounds(window()), "167", bounds(ctrl(167)))
-                  print("expect", px(38), px(38)+px(94)+2, "actual 168b", bounds(ctrl(168))[3], "330t", bounds(ctrl(330))[1])
-                  try:
-                      wait(lambda: bounds(ctrl(168))[3] == px(38) and bounds(ctrl(330))[1] == px(38)+px(94)+2)
-                      print("check_desktop wait ok")
-                  except Exception as e:
-                      print("check_desktop wait fail", e)
-                      print("window", bounds(window()), "167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)), "dpi", u.GetDpiForWindow(window()), "classic", classic())
-              finally:
-                  close(proc)
+          scaling = subprocess.run(["py", "-X", "utf8", "-B", "tests/scaling.py", exe], capture_output=True, text=True)
+          print("scaling rc", scaling.returncode)
+          print(scaling.stdout)
+          print(scaling.stderr)
+          host_suite = subprocess.run(["py", "-X", "utf8", "-B", "tests/host.py", exe], capture_output=True, text=True)
+          print("host rc", host_suite.returncode)
+          print(host_suite.stdout)
+          print(host_suite.stderr)
+          subprocess.run(["taskkill", "/IM", "BloodDM.exe", "/F"], capture_output=True)
           '@ | Set-Content -Encoding utf8 $env:TEMP\bdm-diag.py
           py -X utf8 $env:TEMP\bdm-diag.py
       - name: Controlled suites, including GUI suites (tests/controlled.ps1 default list, 26 suites)
