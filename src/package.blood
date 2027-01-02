@@ -11,7 +11,7 @@ Package {
             libs: ["curl", "pthread"]
         }
         windows: Link {
-            c_sources: ["peer/loader.c", "ui_scale.c", "file_drag.c"]
+            c_sources: ["peer/loader.c", "ui_scale.c", "file_drag.c", "win_curl_stubs.c"]
             ld_flags: ["-Wl,/DELAYLOAD:comdlg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll", "-Wl,/DELAYLOAD:bcrypt.dll", "-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:WINHTTP.dll", "-Wl,/DELAYLOAD:SHELL32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:ADVAPI32.dll", "-Wl,/DELAYLOAD:SHLWAPI.dll"]
             libs: ["comdlg32", "gdiplus", "bcrypt", "user32", "comctl32", "gdi32", "kernel32", "shell32", "winhttp", "ole32", "dwmapi", "advapi32", "shlwapi", "uxtheme", "uuid"]
         }
