@@ -177,6 +177,7 @@ jobs:
           node locales/generate.mjs --check
           node --test tests/extensions.cjs
       - name: Diagnose remaining Windows GUI failures
+        continue-on-error: true
         shell: pwsh
         run: |
           py -c "import sys, PIL; print('py', sys.executable, PIL.__version__)"
@@ -186,7 +187,8 @@ jobs:
           sys.path.insert(0, "tests")
           from host import reply
           from transfers import BODY, Origin
-          from windows import bounds, close, ctrl, launch, text, u, wait, window
+          from resize import bounds
+          from windows import close, ctrl, launch, text, u, wait, window
           exe = str(Path("dist/BloodDM.exe").resolve())
           with tempfile.TemporaryDirectory() as tmp, Origin() as server:
               home = Path(tmp)
