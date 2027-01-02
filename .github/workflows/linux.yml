@@ -183,6 +183,7 @@ jobs:
           py -c "import sys, PIL; print('py', sys.executable, PIL.__version__)"
           @'
           import json, os, subprocess, sys, tempfile, time
+          import ctypes
           from pathlib import Path
           sys.path.insert(0, "tests")
           from host import reply
@@ -201,6 +202,8 @@ jobs:
               msg = {"op": "download", "url": server.url + "/range/photos.zip", "name": "photos.zip", "size": len(BODY)}
               print("cold", json.dumps(reply(exe, home, msg)))
               print("after cold window", window(), "files", list(home.glob("*")))
+              print("main window", u.FindWindowW("BloodDM.Main.v1", "Blood Download Manager"))
+              print(subprocess.run(["tasklist", "/FI", "IMAGENAME eq BloodDM.exe"], capture_output=True, text=True).stdout)
               subprocess.run(["taskkill", "/IM", "BloodDM.exe", "/F"], capture_output=True)
           with tempfile.TemporaryDirectory() as tmp:
               jobs = [dict(id=i, name=f"Notes {i}.pdf", state="Finished", url="", folder=tmp, total=100, done=100) for i in range(1, 6)]
@@ -213,6 +216,12 @@ jobs:
                   dpi = 96
                   px = lambda n: (n*dpi+60)//120
                   print("expect 168h", px(38), "330top", px(38)+px(94)+2)
+                  width, height = (630*dpi+48)//96, (360*dpi+48)//96
+                  rect = __import__("ctypes").wintypes.RECT(0, 0, width, height)
+                  u.SendMessageW(window(), 0x2e0, dpi * 65537, __import__("ctypes").addressof(rect))
+                  print("setpos", u.SetWindowPos(window(), 0, 0, 0, width, height, 0x414), "frame", bounds(window()))
+                  time.sleep(1)
+                  print("after resize 167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)))
               finally:
                   close(proc)
           '@ | Set-Content -Encoding utf8 $env:TEMP\bdm-diag.py
