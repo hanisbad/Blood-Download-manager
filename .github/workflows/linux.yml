@@ -184,13 +184,38 @@ jobs:
           @'
           import json, os, subprocess, sys, tempfile, time
           import ctypes
+          from ctypes import wintypes as wt
           from pathlib import Path
           sys.path.insert(0, "tests")
           from host import reply
           from transfers import BODY, Origin
           from resize import bounds
-          from windows import close, ctrl, launch, text, u, wait, window
+          from windows import classic, close, ctrl, launch, text, u, wait, window
           exe = str(Path("dist/BloodDM.exe").resolve())
+          print("winhttp", subprocess.run(["netsh", "winhttp", "show", "proxy"], capture_output=True, text=True).stdout)
+          k = ctypes.WinDLL("kernel32", use_last_error=True)
+          class STARTUPINFO(ctypes.Structure):
+              _fields_ = [("cb", wt.DWORD), ("reserved", wt.LPWSTR), ("desktop", wt.LPWSTR), ("title", wt.LPWSTR),
+                          ("x", wt.DWORD), ("y", wt.DWORD), ("xsize", wt.DWORD), ("ysize", wt.DWORD),
+                          ("xchars", wt.DWORD), ("ychars", wt.DWORD), ("fill", wt.DWORD), ("flags", wt.DWORD),
+                          ("show", wt.WORD), ("cbres", wt.WORD), ("res", ctypes.c_void_p),
+                          ("stdin", wt.HANDLE), ("stdout", wt.HANDLE), ("stderr", wt.HANDLE)]
+          class PROCESSINFO(ctypes.Structure):
+              _fields_ = [("process", wt.HANDLE), ("thread", wt.HANDLE), ("pid", wt.DWORD), ("tid", wt.DWORD)]
+          def try_start(flags, home):
+              cmd = ctypes.create_unicode_buffer(f'"{exe}" --browser-window')
+              si, pi = STARTUPINFO(), PROCESSINFO()
+              si.cb = ctypes.sizeof(si)
+              os.environ["BLOOD_DM_HOME"] = str(home)
+              ok = k.CreateProcessW(exe, cmd, None, None, False, flags, None, None, ctypes.byref(si), ctypes.byref(pi))
+              err = ctypes.get_last_error()
+              time.sleep(1.5)
+              print("create", hex(flags), "ok", ok, "err", err, "window", window(), "main", u.FindWindowW("BloodDM.Main.v1", "Blood Download Manager"))
+              if ok:
+                  k.TerminateProcess(pi.process, 1)
+                  k.CloseHandle(pi.thread)
+                  k.CloseHandle(pi.process)
+                  time.sleep(0.3)
           with tempfile.TemporaryDirectory() as tmp, Origin() as server:
               home = Path(tmp)
               env = dict(os.environ, BLOOD_DM_HOME=str(home))
@@ -199,8 +224,12 @@ jobs:
               print("browser-window rc", proc.poll(), "window", window())
               if proc.poll() is None:
                   proc.kill()
+                  proc.wait(timeout=5)
+              try_start(0, home)
+              try_start(0x01000000, home)
               msg = {"op": "download", "url": server.url + "/range/photos.zip", "name": "photos.zip", "size": len(BODY)}
               print("cold", json.dumps(reply(exe, home, msg)))
+              print("requests", server.requests)
               print("after cold window", window(), "files", list(home.glob("*")))
               print("main window", u.FindWindowW("BloodDM.Main.v1", "Blood Download Manager"))
               print(subprocess.run(["tasklist", "/FI", "IMAGENAME eq BloodDM.exe"], capture_output=True, text=True).stdout)
@@ -210,18 +239,28 @@ jobs:
               Path(tmp, "queue.json").write_text(json.dumps(dict(folder=tmp, jobs=jobs, chosen=True, classic=True, dark=True)))
               proc = launch(exe, tmp)
               try:
-                  wait(lambda: "Notes" in __import__("windows").row())
-                  print("dpi", u.GetDpiForWindow(window()), "frame", bounds(window()))
-                  print("168", bounds(ctrl(168)), "330", bounds(ctrl(330)), "status", text(125))
+                  wait(lambda: classic() and "Notes" in __import__("windows").row())
+                  print("dpi", u.GetDpiForWindow(window()), "classic", classic(), "frame", bounds(window()))
+                  print("167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)), "status", text(125))
                   dpi = 96
                   px = lambda n: (n*dpi+60)//120
-                  print("expect 168h", px(38), "330top", px(38)+px(94)+2)
                   width, height = (630*dpi+48)//96, (360*dpi+48)//96
-                  rect = __import__("ctypes").wintypes.RECT(0, 0, width, height)
-                  u.SendMessageW(window(), 0x2e0, dpi * 65537, __import__("ctypes").addressof(rect))
+                  rect = wt.RECT(0, 0, width, height)
+                  u.SendMessageW(window(), 0x2e0, dpi * 65537, ctypes.addressof(rect))
                   print("setpos", u.SetWindowPos(window(), 0, 0, 0, width, height, 0x414), "frame", bounds(window()))
-                  time.sleep(1)
-                  print("after resize 167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)))
+                  right_gap = 0 if classic() else (8*dpi+48)//96
+                  try:
+                      wait(lambda: bounds(ctrl(167))[2] == width-right_gap)
+                      print("resize_at wait ok", bounds(window()), "167", bounds(ctrl(167)))
+                  except Exception as e:
+                      print("resize_at wait fail", e, bounds(window()), "167", bounds(ctrl(167)))
+                  print("expect", px(38), px(38)+px(94)+2, "actual 168b", bounds(ctrl(168))[3], "330t", bounds(ctrl(330))[1])
+                  try:
+                      wait(lambda: bounds(ctrl(168))[3] == px(38) and bounds(ctrl(330))[1] == px(38)+px(94)+2)
+                      print("check_desktop wait ok")
+                  except Exception as e:
+                      print("check_desktop wait fail", e)
+                      print("window", bounds(window()), "167", bounds(ctrl(167)), "168", bounds(ctrl(168)), "330", bounds(ctrl(330)), "dpi", u.GetDpiForWindow(window()), "classic", classic())
               finally:
                   close(proc)
           '@ | Set-Content -Encoding utf8 $env:TEMP\bdm-diag.py
