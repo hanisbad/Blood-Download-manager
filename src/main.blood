@@ -37,7 +37,7 @@ priv fn cli(args: Vec<str>) -> u8 needs { Http, Disk, Native, Events, std.sys.Fs
 
 pub fn main() -> u8 {
     if std.os.target() is .Windows {
-        provide { std.sys.Host, std.sys.Threads.Live, Native, Disk, Http, Events, Bridge, Registry, Win, Shell, Gdi } {
+        return provide { std.sys.Host, std.sys.Threads.Live, Native, Disk, Http, Events, Bridge, Registry, Win, Shell, Gdi } {
             let args = std.os.args()
             let host = browser_identity()
             if bridge.allowed(host,args) {
