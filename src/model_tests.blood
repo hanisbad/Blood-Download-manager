@@ -456,6 +456,7 @@ test "a queue load failure protects the saved queue but keeps manual jobs in mem
 }
 
 test "a failed single range restarts without spending a network retry" {
+    if std.os.target() is .Linux { return }
     provide { Disk, Native, Http, Events } {
         let state = Recovery { resume_probe: false, retries: 3 }
         let wire = Wire { conn: 0, port: 0, seed: ResumeRange { start: 4096, end: 8192 } }

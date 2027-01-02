@@ -1,0 +1,17 @@
+{
+  "note": "Prototype-only plan: the GTK4 prototype supports only Pause/Resume clicks and row selection. Coordinates are window-relative pixels of the 980x440 prototype window.",
+  "steps": [
+    {
+      "do": "click",
+      "x": 137,
+      "y": 50,
+      "expect": "shot_changes"
+    },
+    {
+      "do": "click",
+      "x": 137,
+      "y": 50,
+      "expect": "shot_changes"
+    }
+  ]
+}

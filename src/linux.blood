@@ -1,0 +1,247 @@
+namespace blooddm
+
+// Linux CLI, native-messaging host and browser registration. Desktop UI is
+// out of scope; ping still answers so the packaged extensions can connect.
+
+@repr(C)
+@derive(Copy)
+priv struct ProbeOut {
+    status: u32 = 0
+    ranges: u32 = 0
+    length: i64 = -1
+}
+
+@repr(C)
+@derive(Copy)
+priv struct FetchOut {
+    written: i64 = 0
+}
+
+priv shareable extern service CurlHttp {
+    fn probe(url: [u8], mut out: ProbeOut) -> i32 = "bdm_curl_probe"
+    fn fetch_range(url: [u8], dest: [u8], start: i64, end: i64) -> i32 = "bdm_curl_fetch_range"
+    fn fetch_all(url: [u8], dest: [u8], mut written: FetchOut) -> i32 = "bdm_curl_fetch_all"
+    fn publish(staging: [u8], dest: [u8]) -> i32 = "bdm_publish_noreplace"
+}
+
+@derive(Copy, std.Json)
+priv struct LinuxPing {
+    accepted: bool = true
+}
+
+priv fn linux_join(dir: str, name: str) -> str {
+    std.path.join(dir, name)
+}
+
+priv fn linux_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn linux_remove(path: str) needs { std.sys.Fs } {
+    if linux_exists(path) {
+        if (try std.sys.Fs.remove(path)).is_err() { return }
+    }
+}
+
+priv fn linux_abs(path: str) -> str needs { std.sys.FsSys } {
+    if path.is_empty() { return "" }
+    if std.path.is_abs(path) { return path.clone() }
+    let cwd = std.sys.cwd() ?? return ""
+    std.path.join(cwd, path)
+}
+
+priv fn linux_parent(path: str) -> str {
+    std.path.parent(path) ?? "."
+}
+
+priv fn linux_name(path: str) -> str {
+    let parent = std.path.parent(path) ?? return path.clone()
+    if parent.len() >= path.len() { return path.clone() }
+    let rest = path[parent.len()..path.len()]
+    if rest.starts_with("/") { rest[1..rest.len()].clone() } else { rest.clone() }
+}
+
+priv fn linux_sha256(path: str) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return ""
+    defer std.sys.Fs.close_quiet(move fd)
+    let h = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    loop {
+        buf.clear()
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? return ""
+        if n == 0 { break }
+        h.update(buf.view_of())
+    }
+    std.enc.hex_32(h.finish())
+}
+
+priv fn linux_cli(args: Vec<str>) -> u8 needs { CurlHttp, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Process } {
+    if args.len() < 3 || args.len() > 5 || args[0] != "--get" {
+        let _ = std.sys.Stdio.write_out("Blood Download Manager --get URL PATH [1-32] [sha256]\n") ?? ()
+        return 2
+    }
+    let limit = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 32 }
+    if limit < 1 || limit > 32 { return 2 }
+    let checksum = if args.len() > 4 { std.text.ascii_lower_str(args[4]) } else { "" }
+    if !checksum.is_empty() && !digest_text(checksum) { return 2 }
+    if endpoint(args[1]).is_none() { return 2 }
+    let dest = linux_abs(args[2])
+    if dest.is_empty() { return 2 }
+    let name = linux_name(dest)
+    if name.is_empty() || name == "." || name == ".." { return 2 }
+    let folder = linux_parent(dest)
+    if !linux_exists(folder) { return 1 }
+    if linux_exists(dest) { return 1 }
+
+    let staging = linux_join(folder, ".blooddm-${std.sys.Process.pid()}-${std.perf.now_ns()}.part")
+    let url = std.bytes.of_str(args[1])
+    let stage_bytes = std.bytes.of_str(staging)
+    let dest_bytes = std.bytes.of_str(dest)
+    defer linux_remove(staging)
+
+    let created = std.sys.Fs.open(staging, .ReadWriteCreateNew) ?? return 1
+    std.sys.Fs.close_quiet(move created)
+
+    let probe = ProbeOut {}
+    if CurlHttp.probe(url.view_of(), mut probe) != 0 { return 1 }
+    let total = probe.length
+    let ranged = probe.ranges != 0 && total > 0
+    let workers = if !ranged || total < (limit * 65536).to_i64() { 1 } else { limit }
+
+    if ranged {
+        let fd = std.sys.Fs.open(staging, .ReadWrite) ?? return 1
+        let sized = try std.sys.Fs.truncate(fd, total.to_u64())
+        std.sys.Fs.close_quiet(move fd)
+        if sized.is_err() { return 1 }
+        let nworkers = workers
+        let chunk = total / nworkers.to_i64()
+        for i in 0..nworkers {
+            let start = i.to_i64() * chunk
+            let end = if i == nworkers - 1 { total - 1 } else { (i.to_i64() + 1) * chunk - 1 }
+            if CurlHttp.fetch_range(url.view_of(), stage_bytes.view_of(), start, end) != 0 { return 1 }
+        }
+    } else {
+        let written = FetchOut {}
+        if CurlHttp.fetch_all(url.view_of(), stage_bytes.view_of(), mut written) != 0 { return 1 }
+        if total > 0 && written.written != total { return 1 }
+    }
+
+    if !checksum.is_empty() {
+        let actual = linux_sha256(staging)
+        if actual != checksum { return 1 }
+    }
+    if linux_exists(dest) { return 1 }
+    if CurlHttp.publish(stage_bytes.view_of(), dest_bytes.view_of()) != 0 { return 1 }
+    let _ = std.sys.Stdio.write_out("Finished | $dest\n") ?? ()
+    0
+}
+
+priv fn linux_host_call(q: bridge.Request) -> bridge.Reply {
+    if q.op == "ping" && q.payload.len() == 0 { return bridge.success(LinuxPing {}) }
+    if q.op == "show" && q.payload.len() == 0 {
+        return bridge.success(Handoff { accepted: false })
+    }
+    if q.op != "download" { return bridge.failure("unknown_op", "Unsupported BloodDM request") }
+    bridge.success(Handoff { accepted: false })
+}
+
+priv fn linux_native(host: bridge.Host) -> u8 needs { bridge.Pipe, std.sys.Stdio } {
+    let body = bridge.first_frame()
+    if bridge.parse(body.view_of()) is .Some(first) {
+        return bridge.serve_first(host, first) { q => linux_host_call(q) }
+    }
+    let flat = std.json.decode_bytes<std.json.Value>(body.view_of()) ?? return 2
+    if flat.get_view("v").is_some() || flat.get_view("payload").is_some() ||
+        flat.get_view("id").is_some() || flat.get_view("idempotency_key").is_some() { return 2 }
+    let msg = std.json.decode_bytes<Incoming>(body.view_of()) ?? Incoming { op: "" }
+    if msg.op == "ping" { return bridge.write_frame(std.json.encode(LinuxPing {})) }
+    bridge.write_frame(std.json.encode(Handoff { accepted: false }))
+}
+
+priv fn linux_home() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? return ""
+    if !home.starts_with("/") { return "" }
+    home
+}
+
+priv fn linux_exe() -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? return ""
+    let real = std.sys.Fs.resolve(path) ?? path
+    if !std.path.is_abs(real) { return "" }
+    real
+}
+
+priv fn linux_manifest_dirs(firefox: bool) -> Vec<str> needs { std.sys.Env } {
+    let home = linux_home()
+    if home.is_empty() { return [] }
+    if firefox { return [linux_join(home, ".mozilla/native-messaging-hosts")] }
+    [
+        linux_join(home, ".config/google-chrome/NativeMessagingHosts"),
+        linux_join(home, ".config/chromium/NativeMessagingHosts"),
+        linux_join(home, ".config/microsoft-edge/NativeMessagingHosts"),
+        linux_join(home, ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts")
+    ]
+}
+
+priv fn linux_owned(text: str, exe: str, firefox: bool) -> bool needs { std.sys.Fs } {
+    let host = std.json.decode<BrowserHost>(text) ?? return false
+    if host.path.is_empty() { return false }
+    let real = std.sys.Fs.resolve(host.path) ?? host.path.clone()
+    matches_host(text, exe, firefox) || (host.name == browser_identity().name && real == exe)
+}
+
+priv fn linux_ensure_dir(path: str) -> bool needs { std.sys.Fs } {
+    if linux_exists(path) {
+        let stat = std.sys.Fs.stat(path) ?? return false
+        return stat.kind == .Dir
+    }
+    let parent = linux_parent(path)
+    if parent != path && parent != "/" && parent != "." && !linux_exists(parent) {
+        if !linux_ensure_dir(parent) { return false }
+    }
+    (try std.sys.Fs.create_dir_mode(path, 448)).is_ok() || linux_exists(path)
+}
+
+priv fn linux_write_manifest(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let tmp = "$path.${std.perf.now_ns()}.tmp"
+    if (try std.sys.Fs.write(tmp, std.bytes.of_str(text))).is_err() { return false }
+    if (try std.sys.Fs.rename(tmp, path)).is_err() {
+        linux_remove(tmp)
+        return false
+    }
+    true
+}
+
+priv fn linux_register(connect: bool, firefox: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dirs = linux_manifest_dirs(firefox)
+    if dirs.is_empty() { return false }
+    let exe = linux_exe()
+    if connect && exe.is_empty() { return false }
+    let name = browser_identity().name
+    let body = if connect { std.json.encode(browser_manifest(exe, firefox)) } else { "" }
+    for dir in dirs {
+        let file = linux_join(dir, "$name.json")
+        if linux_exists(file) {
+            let text = std.sys.Fs.read_text(file) ?? return false
+            if !linux_owned(text, exe, firefox) { continue }
+            if !connect {
+                if (try std.sys.Fs.remove(file)).is_err() { return false }
+            } else if text != body {
+                if !linux_write_manifest(file, body) { return false }
+            }
+            continue
+        }
+        if !connect { continue }
+        if !linux_ensure_dir(dir) { return false }
+        if !linux_write_manifest(file, body) { return false }
+    }
+    true
+}
+
+priv fn linux_profile() needs { std.sys.Env, std.sys.Fs } {
+    let configured = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
+    if configured.is_empty() || !configured.starts_with("/") { return }
+    if !linux_exists(configured) {
+        if (try std.sys.Fs.create_dir_mode(configured, 448)).is_err() { return }
+    }
+}
