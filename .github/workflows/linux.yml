@@ -20,7 +20,7 @@ jobs:
     env:
       BDM_BIN: ${{ github.workspace }}/dist/linux/blooddm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -30,7 +30,7 @@ jobs:
           sh /tmp/blood-install.sh --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Install libcurl (system dependency, runtime and development headers) and binutils
-        run: sudo apt-get update && sudo apt-get install -y libcurl4t64 libcurl4-openssl-dev binutils ripgrep
+        run: sudo apt-get update && sudo apt-get install -y libcurl4t64 libcurl4-openssl-dev binutils ripgrep python3-cryptography
       - name: W1-1 build and unit tests
         run: bash tests/linux/wish1_build.sh
       - name: W1-5 Linux binary dynamically links system libcurl.so.4, nothing bundled
@@ -61,7 +61,7 @@ jobs:
       BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
       GDK_BACKEND: x11
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -101,7 +101,7 @@ jobs:
       BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
       GDK_BACKEND: x11
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build Linux desktop
         run: bash tests/linux/wish1_build.sh
       - name: W2-1 median external first frame < 150 ms over 5 runs
@@ -112,7 +112,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
