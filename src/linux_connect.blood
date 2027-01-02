@@ -1,0 +1,154 @@
+namespace blooddm
+
+priv struct ManifestJob {
+    path: str
+    json: str
+    original: str
+    existed: bool
+}
+
+priv fn linux_home() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.starts_with("/") { home } else { "" }
+}
+
+priv fn linux_exe() -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? return ""
+    if !path.starts_with("/") { return "" }
+    std.sys.Fs.resolve(path) ?? path
+}
+
+priv fn linux_manifest_json(exe: str, firefox: bool) -> str {
+    std.json.encode(browser_manifest(exe, firefox))
+}
+
+priv fn linux_owned(text: str, exe: str, firefox: bool) -> bool {
+    matches_host(text, exe, firefox)
+}
+
+priv fn linux_read_manifest(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) ?? return .None
+    if st.kind != .File { return .None }
+    .Some(std.sys.Fs.read_text(path) ?? return .None)
+}
+
+priv fn linux_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) { return st.kind == .Symlink }
+    false
+}
+
+priv fn linux_mkdir_p(path: str) -> bool needs { std.sys.Fs } {
+    if linux_is_symlink(path) { return false }
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) { return st.kind == .Dir }
+    let parent = std.path.parent(path) ?? return false
+    if parent != path && parent != "/" && parent != "." {
+        if !linux_mkdir_p(parent) { return false }
+    }
+    if linux_is_symlink(path) { return false }
+    (try std.sys.Fs.create_dir_mode(path, 448)).is_ok() ||
+        ((try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind == .Dir)
+}
+
+priv fn linux_write_manifest(path: str, text: str, replace: bool) -> bool needs { std.sys.Fs } {
+    if linux_is_symlink(path) { return false }
+    let dir = std.path.parent(path) ?? return false
+    if !linux_mkdir_p(dir) { return false }
+    let tmp = "$path.${std.perf.now_ns()}.tmp"
+    if (try std.sys.Fs.write(tmp, std.bytes.of_str(text))).is_err() { return false }
+    if linux_is_symlink(path) {
+        linux_remove(tmp)
+        return false
+    }
+    if replace {
+        if (try std.sys.Fs.rename(tmp, path)).is_err() {
+            linux_remove(tmp)
+            return false
+        }
+        return true
+    }
+    // link refuses an existing destination, including a raced foreign file.
+    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(path))
+    linux_remove(tmp)
+    linked.is_ok()
+}
+
+priv fn linux_restore(job: ManifestJob) needs { std.sys.Fs } {
+    if linux_is_symlink(job.path) { return }
+    let current = linux_read_manifest(job.path) ?? ""
+    if current != job.json { return }
+    if !job.existed {
+        linux_remove(job.path)
+        return
+    }
+    let _ = linux_write_manifest(job.path, job.original, true)
+}
+
+priv fn linux_chrome_dirs(home: str) -> Vec<str> {
+    [
+        std.path.join(home, ".config/google-chrome/NativeMessagingHosts"),
+        std.path.join(home, ".config/chromium/NativeMessagingHosts"),
+        std.path.join(home, ".config/microsoft-edge/NativeMessagingHosts"),
+        std.path.join(home, ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts")
+    ]
+}
+
+priv fn linux_firefox_dir(home: str) -> str {
+    std.path.join(home, ".mozilla/native-messaging-hosts")
+}
+
+priv fn linux_targets(home: str, firefox: bool) -> Vec<str> {
+    let dirs = if firefox { Vec.filled<str>(1, linux_firefox_dir(home)) } else { linux_chrome_dirs(home) }
+    let out: Vec<str> = []
+    let id = browser_identity()
+    for dir in dirs { out.push(std.path.join(dir, "${id.name}.json")) }
+    out
+}
+
+priv fn linux_register(connect: bool, firefox: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = linux_home()
+    if home.is_empty() { return false }
+    let exe = linux_exe()
+    if exe.is_empty() { return false }
+    let json = linux_manifest_json(exe, firefox)
+    let jobs: Vec<ManifestJob> = []
+    for path in linux_targets(home, firefox) {
+        if linux_is_symlink(path) { return false }
+        let dir = std.path.parent(path) ?? return false
+        if linux_is_symlink(dir) { return false }
+        if (try std.sys.Fs.lstat(path)) is .Ok(st) {
+            if st.kind != .File { return false }
+            let text = std.sys.Fs.read_text(path) ?? return false
+            if !linux_owned(text, exe, firefox) {
+                // Foreign manifests stay byte-for-byte unchanged.
+                continue
+            }
+            jobs.push(ManifestJob { path: path.clone(), json: json.clone(), original: text, existed: true })
+        } else if connect {
+            jobs.push(ManifestJob { path: path.clone(), json: json.clone(), original: "", existed: false })
+        }
+    }
+    if !connect {
+        for job in jobs { linux_remove(job.path) }
+        return true
+    }
+    let written: Vec<ManifestJob> = []
+    for job in jobs {
+        if job.existed && job.original == job.json { continue }
+        let current = linux_read_manifest(job.path)
+        if job.existed {
+            if current.is_none() || current.unwrap_or("") != job.original { 
+                for done in written { linux_restore(done) }
+                return false
+            }
+        } else if current.is_some() || linux_is_symlink(job.path) {
+            for done in written { linux_restore(done) }
+            return false
+        }
+        if !linux_write_manifest(job.path, job.json, job.existed) {
+            for done in written { linux_restore(done) }
+            return false
+        }
+        written.push(job.clone())
+    }
+    true
+}

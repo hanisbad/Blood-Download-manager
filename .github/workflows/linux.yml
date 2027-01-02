@@ -1,0 +1,174 @@
+name: BDM Linux port
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_TOOLCHAIN: "0.0.25"
+  BLOOD_CC: clang
+
+jobs:
+  # WISH 1 release gate.
+  wish1-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BDM_BIN: ${{ github.workspace }}/dist/linux/blooddm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Blood 0.0.25
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install libcurl (system dependency, runtime and development headers) and binutils
+        run: sudo apt-get update && sudo apt-get install -y libcurl4t64 libcurl4-openssl-dev binutils ripgrep
+      - name: W1-1 build and unit tests
+        run: bash tests/linux/wish1_build.sh
+      - name: W1-5 Linux binary dynamically links system libcurl.so.4, nothing bundled
+        run: bash tests/linux/wish1_libcurl_link.sh dist/linux/blooddm
+      - name: W1-2 CLI downloads, 5x HTTP and 5x HTTPS, 256 MiB, plus must-fix checks
+        run: bash tests/linux/wish1_cli_download.sh
+      - name: W1-6b concurrent write_at, parallel segment writes give the correct sha256
+        run: python3 tests/linux/windows_write_at.py
+      - name: W1-3a native messaging, 1000 frames in one session and 100 separate launches
+        run: node tests/linux/wish1_native_messaging.mjs
+      - name: W1-3b Linux browser manifests (Chrome, Chromium, Edge, Brave, Firefox)
+        run: bash tests/linux/wish1_registration.sh
+      - name: Native-messaging 64 KiB request cap, 64 KiB + 1 rejected
+        run: node tests/linux/wish1_request_limit.mjs
+      - name: HTTPS trust, expired, wrong-host and self-signed certificates
+        run: python3 tests/linux/wish1_tls.py
+      - name: Wrong checksum leaves zero files
+        run: python3 tests/linux/windows_wrong_checksum.py
+
+  # WISH 2 is NOT in the release gate until the owner decides the toolkit and
+  # whether the desktop app ships in the first release. continue-on-error keeps
+  # a failure here from failing the workflow.
+  wish2-linux-desktop:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
+      GDK_BACKEND: x11
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Blood 0.0.25
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install display, capture tools and libcurl runtime
+        run: sudo apt-get update && sudo apt-get install -y xvfb xdotool imagemagick ffmpeg x11-utils python3-numpy python3-pil fonts-noto-core libcurl4t64 libcurl4-openssl-dev
+      - name: Build Linux desktop
+        run: bash tests/linux/wish1_build.sh
+      # W2-1 is deliberately NOT here. The first-frame gate runs only in
+      # wish2-first-frame-dedicated, on a dedicated runner.
+      - name: W2-2a idle CPU < 0.5% and peak RSS < 150 MiB
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/linux/wish2_measure.py resources --mode idle --seconds 60 --warmup 5 --cpu-limit 0.5 --mem-limit 150 --memory rss
+      - name: W2-2b/W2-2c load CPU < 10%, RSS < 150 MiB, 10 Hz refresh proven from recording
+        env:
+          # Six progress-bar rectangles "x,y,w,h;..." for the chosen UI. Set by the builder.
+          BDM_PROGRESS_RECTS: ${{ vars.BDM_PROGRESS_RECTS }}
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bash tests/linux/wish2_load.sh
+      - name: W2-3 200 scripted UI actions, 0 crashes, 0 toolkit criticals
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/linux/wish2_actions.py --count 200
+      - name: W2-4 Classic view golden screenshot, SSIM >= 0.98 (golden approved by owner)
+        run: |
+          if [ ! -f specs/linux/golden/classic-linux.png ]; then echo "SKIP: golden not yet approved by owner"; exit 0; fi
+          xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/linux/wish2_measure.py screenshot --out /tmp/classic.png
+          python3 tests/linux/wish2_measure.py compare /tmp/classic.png specs/linux/golden/classic-linux.png --limit 0.98
+
+  # W2-1 first frame. Dedicated runner only (label bdm-dedicated). Never run this
+  # gate on a shared machine or on the shared agent box.
+  wish2-first-frame-dedicated:
+    runs-on: [self-hosted, bdm-dedicated]
+    continue-on-error: true   # WISH 2 is not in the release gate until the owner decides
+    timeout-minutes: 30
+    env:
+      BDM_LINUX_BIN: ${{ github.workspace }}/dist/linux/blooddm
+      GDK_BACKEND: x11
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Linux desktop
+        run: bash tests/linux/wish1_build.sh
+      - name: W2-1 median external first frame < 150 ms over 5 runs
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python3 tests/linux/wish2_measure.py first-frame --runs 5 --limit 150
+
+  # WISH 1: Windows stays unchanged, and real-Windows confirmation of Research's Wine results.
+  windows-unchanged:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Blood 0.0.25
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://blood-lang.org/install.ps1 -OutFile $env:TEMP\blood-install.ps1
+          pwsh -File $env:TEMP\blood-install.ps1 -Version 0.0.25
+          echo "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Existing Windows build (blood test, check, lint, BloodDM.exe, BloodPeer.dll, packages)
+        shell: pwsh
+        run: pwsh -NoProfile -File ./build.ps1
+      - name: Locale generation check and extension unit tests
+        shell: pwsh
+        run: |
+          node locales/generate.mjs --check
+          node --test tests/extensions.cjs
+      - name: Controlled suites, including GUI suites (tests/controlled.ps1 default list, 26 suites)
+        shell: pwsh
+        run: pwsh -NoProfile -File ./tests/controlled.ps1
+      - name: Other Windows suites that run without extra third-party products
+        shell: pwsh
+        run: |
+          foreach ($s in 'host','registration','updates','startup','prompt_latency','drag_files') {
+            Write-Host "=== tests/$s.py"
+            py -X utf8 -B "tests/$s.py" dist\BloodDM.exe
+            if ($LASTEXITCODE) { throw "tests/$s.py failed" }
+          }
+          foreach ($s in 'recovery','release','speed_paths') {
+            Write-Host "=== tests/$s.py"
+            py -X utf8 -B "tests/$s.py"
+            if ($LASTEXITCODE) { throw "tests/$s.py failed" }
+          }
+      - name: Installer test (private NSIS namespace)
+        shell: pwsh
+        run: pwsh -NoProfile -File ./installer/test.ps1
+      - name: W1-6a binary-mode stdio, native-messaging frames not altered by CRLF translation
+        shell: pwsh
+        env:
+          BDM_BIN: ${{ github.workspace }}\dist\BloodDM.exe
+        run: node tests/linux/windows_binary_stdio.mjs
+      - name: W1-6b concurrent write_at, parallel segment writes give the correct sha256
+        shell: pwsh
+        env:
+          BDM_BIN: ${{ github.workspace }}\dist\BloodDM.exe
+        run: python tests/linux/windows_write_at.py
+      - name: Wrong checksum leaves zero files
+        shell: pwsh
+        env:
+          BDM_BIN: ${{ github.workspace }}\dist\BloodDM.exe
+        run: python tests/linux/windows_wrong_checksum.py
+      - name: Native-messaging 64 KiB request cap, 64 KiB + 1 rejected
+        shell: pwsh
+        env:
+          BDM_BIN: ${{ github.workspace }}\dist\BloodDM.exe
+        run: node tests/linux/wish1_request_limit.mjs

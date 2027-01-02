@@ -1,0 +1,71 @@
+namespace blooddm
+
+@derive(std.Json)
+priv struct LinuxStatus { accepted: bool, dark: bool, neutral: bool, language: str }
+
+@derive(Copy, std.Json)
+priv struct LinuxHandoff { accepted: bool }
+
+priv fn linux_profile() -> str needs { std.sys.Env } {
+    let configured = std.sys.Env.var("BLOOD_DM_HOME") ?? ""
+    if !configured.is_empty() { return configured }
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if xdg.starts_with("/") { return std.path.join(xdg, "Blood Download Manager") }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.starts_with("/") { return std.path.join(home, ".local/share/Blood Download Manager") }
+    ""
+}
+
+priv fn linux_ensure_profile() -> str needs { std.sys.Env, std.sys.Fs } {
+    let dir = linux_profile()
+    if dir.is_empty() { return "" }
+    if (try std.sys.Fs.lstat(dir)) is .Ok(st) {
+        if st.kind != .Dir { return "" }
+        return dir
+    }
+    let parent = std.path.parent(dir) ?? ""
+    if !parent.is_empty() && parent != "/" {
+        let _ = std.sys.Fs.make_dir_all(parent) ?? ()
+    }
+    let _ = std.sys.Fs.create_dir_mode(dir, 448) ?? ()
+    dir
+}
+
+priv fn linux_browser_call(q: bridge.Request) -> bridge.Reply {
+    if q.op == "ping" && q.payload.len() == 0 {
+        return bridge.success(LinuxStatus { accepted: true, dark: false, neutral: true, language: "en" })
+    }
+    if q.op == "show" && q.payload.len() == 0 {
+        return bridge.success(LinuxHandoff { accepted: false })
+    }
+    if q.op != "download" { return bridge.failure("unknown_op", "Unsupported BloodDM request") }
+    bridge.success(LinuxHandoff { accepted: false })
+}
+
+priv fn linux_native(host: bridge.Host) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let _ = linux_ensure_profile()
+    let body = bridge.first_frame()
+    if bridge.parse(body.view_of()) is .Some(first) {
+        return bridge.serve_first(host, first) { q => linux_browser_call(q) }
+    }
+    let flat = std.json.decode_bytes<std.json.Value>(body.view_of()) ?? return 2
+    if flat.get_view("v").is_some() || flat.get_view("payload").is_some() ||
+        flat.get_view("id").is_some() || flat.get_view("idempotency_key").is_some() { return 2 }
+    let msg = std.json.decode_bytes<Incoming>(body.view_of()) ?? Incoming { op: "" }
+    if msg.op == "ping" {
+        return bridge.write_frame(std.json.encode(LinuxStatus { accepted: true, dark: false, neutral: true, language: "en" }))
+    }
+    bridge.write_frame(std.json.encode(LinuxHandoff { accepted: false }))
+}
+
+priv fn linux_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, Curl, std.tasks.Tasks } {
+    if Curl.init() != 0 { return 1 }
+    let args = std.os.args()
+    let host = browser_identity()
+    if bridge.allowed(host, args) { return linux_native(host) }
+    if args.len() == 1 && (args[0] == "--connect-chrome" || args[0] == "--disconnect-chrome" ||
+        args[0] == "--connect-firefox" || args[0] == "--disconnect-firefox") {
+        return if linux_register(args[0].starts_with("--connect-"), args[0].ends_with("-firefox")) { 0 } else { 1 }
+    }
+    linux_cli(args)
+}

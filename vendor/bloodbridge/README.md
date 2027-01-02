@@ -1,8 +1,10 @@
-# BloodBridge 0.8.0 in BloodDM
+# BloodBridge in Blood Download Manager
 
-The [upstream release](https://github.com/hanisbad/BloodBridge/releases/tag/v0.8.0) supplies the MIT-licensed native messaging code. See `notices/BloodBridge.txt`. BloodDM builds offline from the checked-in workspace and browser scripts.
+The [upstream library](https://github.com/hanisbad/BloodBridge) supplies the MIT-licensed native messaging code. See `notices/BloodBridge.txt`. BloodDM builds offline from the checked-in workspace and browser scripts.
 
-The Blood package includes the SDK's message, compact and wire modules. The wire adapter caps frames at 64 KiB, recognizes the existing Firefox installer manifest and exposes the first frame, session dispatch and reply writer so older extensions can still use the same executable. BloodDM handles queue persistence and acknowledgement in `src/bridge.blood`.
+The Blood package includes the SDK's message, compact, wire, platform, store and receipts modules. Standard streams go through `std.sys.Stdio` on Windows and Linux. The wire adapter keeps BloodDM's 64 KiB request cap, recognizes the existing Firefox installer manifest (`firefox-host.json`) and exposes the first frame, session dispatch and reply writer so older extensions can still use the same executable. BloodDM handles queue persistence and acknowledgement in `src/bridge.blood`.
+
+Linux data folders created by the library use mode 0700. Manifest registration refuses symbolic links and foreign manifests and rolls back a partial batch.
 
 To regenerate the two classic scripts, extract the upstream SDK ZIP and run the following from the BloodDM root. The generator checks the client source hash before wrapping it with `adapter.js`.
 

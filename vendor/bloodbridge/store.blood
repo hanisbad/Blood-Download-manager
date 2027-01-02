@@ -1,0 +1,67 @@
+namespace bridge
+
+pub fn storage_error() -> Reply {
+    failure("storage_error", "Cannot use the local BloodBridge data folder")
+}
+
+// The root is configured by the local user, never taken from a request.
+// Only accept absolute local paths with no aliasing through reparse points.
+priv fn directory(path: str, create: bool) -> bool needs { std.sys.Fs } {
+    // Keep checking every path component, including those already present.
+    if (try std.sys.Fs.stat(path)) is .Ok(existing) { return existing.kind == .Dir }
+    if !create { return false }
+    // Saved notes and receipts are private to this account. Windows inherits its ACL.
+    let _ = std.sys.Fs.create_dir_mode(path, 448) ?? ()
+    let stat = std.sys.Fs.stat(path) ?? return false
+    stat.kind == .Dir
+}
+
+pub fn data_dir(app: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    locate_app(app, true)
+}
+
+priv fn locate_app(app: str, create: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let configured = std.sys.Env.var("BLOODBRIDGE_DATA_DIR") ?? ""
+    let base = if configured.is_empty() { default_base() } else { configured }
+    locate_at(base, app, create)
+}
+
+pub fn data_dir_at(base: str, app: str) -> str needs { std.sys.Fs } {
+    locate_at(base, app, true)
+}
+
+priv fn locate_at(base: str, app: str, create: bool) -> str needs { std.sys.Fs } {
+    if !token(app) { return "" }
+    let .Some(base_path) = root_path(std.path.host_flavor(), base) else { return "" }
+    let root = base_path.start
+    for part in base_path.parts {
+        root = child_path(root, part)
+        if !directory(root, create) { return "" }
+    }
+    root = child_path(root, app)
+    if !directory(root, create) || !directory(child_path(root, "receipts"), create) { return "" }
+    root
+}
+
+// Reserve a separate output directory. Never reuse a folder after its
+// receipt expires, even if the user supplies the old key again.
+pub fn reserve_output(root: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    if root.is_empty() || !token(key) { return .None }
+    let files = child_path(root, "files")
+    if !directory(files, true) { return .None }
+    let dir = child_path(files, "k-$key")
+    std.sys.Fs.create_dir(dir) ?? return .None
+    .Some(dir)
+}
+
+pub fn read_small(path: str) -> Option<str> needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) ?? return .None
+    if s.kind != .File || s.len > MAX_REPLY { return .None }
+    .Some(std.sys.Fs.read_text(path) ?? return .None)
+}
+
+pub fn ping(name: str) -> Reply {
+    let data = std.json.object()
+    data.push("host", .Str { value: name.clone() })
+    Reply { ok: true, data: data.finish() }
+}

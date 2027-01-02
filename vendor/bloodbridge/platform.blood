@@ -1,0 +1,58 @@
+namespace bridge
+
+// Everything in this library that differs between operating systems. Standard
+// streams, files and directories go through Blood's own cross-platform services.
+
+/// Joins one file or folder name onto a native path: `\` on Windows, `/` elsewhere.
+pub fn child_path(dir: str, name: str) -> str {
+    std.path.join_in(std.path.host_flavor(), dir, name)
+}
+
+priv struct RootPath { start: str, parts: Vec<str> }
+
+// Split an absolute path so the caller can check every component below the
+// drive or `/`. The filesystem root itself is never a data folder.
+priv fn root_path(flavor: std.path.PathFlavor, base: str) -> Option<RootPath> {
+    let windows = flavor is .Windows
+    let path = if windows { base.replace("/", "\\") } else { base.clone() }
+    let start = "/"
+    let separator = "/"
+    if windows {
+        if path.len() < 4 || !std.text.is_ascii_alpha(path.byte(0)) || path[1..3] != ":\\" { return .None }
+        start = path[0..3].clone()
+        separator = "\\"
+    } else if !path.starts_with("/") { return .None }
+    let parts: Vec<str> = []
+    for part in path[start.len()..path.len()].clone().split(separator) {
+        if part.is_empty() { continue }
+        if windows {
+            // Win32 drops trailing dots and spaces, and a colon names a stream.
+            if part.ends_with(".") || part.ends_with(" ") || part.contains(":") { return .None }
+        } else if part == "." || part == ".." { return .None }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() { return .None }
+    .Some(RootPath { start, parts })
+}
+
+// The XDG specification says to ignore a relative XDG_DATA_HOME.
+priv fn xdg_data(data_home: str, home: str) -> str {
+    if data_home.starts_with("/") { return std.path.join(data_home, "BloodBridge") }
+    if home.starts_with("/") { return std.path.join(home, ".local/share/BloodBridge") }
+    ""
+}
+
+priv fn default_base() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        return std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? "", "BloodBridge")
+    }
+    // Some distributions make /home itself a link. Follow links in the login
+    // environment here, because the folder check refuses them from now on.
+    xdg_data(real_folder("XDG_DATA_HOME"), real_folder("HOME"))
+}
+
+priv fn real_folder(variable: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var(variable) ?? return ""
+    if !path.starts_with("/") { return "" }
+    std.sys.Fs.resolve(path) ?? path
+}

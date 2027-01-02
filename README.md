@@ -199,6 +199,8 @@ pwsh -NoProfile -File .\build.ps1
 
 The build runs Blood tests, checks and lint, builds the desktop executable and peer module, and produces the installer, portable ZIP, source ZIP and SHA-256 manifest under `release`. With the desktop and peer binaries already in `dist`, `pwsh -File .\build.ps1 -PackageOnly` restages the assets and rebuilds the installer and archives.
 
+On Linux x86-64 the same command line and browser host build to `dist/linux/blooddm`. HTTPS uses the system libcurl. `--connect-chrome` writes native-messaging manifests for Chrome, Chromium, Edge and Brave under `$HOME/.config`. `--connect-firefox` writes the Firefox manifest under `$HOME/.mozilla/native-messaging-hosts`. The Linux desktop window is not part of this release.
+
 The optional command line accepts a URL, new destination, connection limit from 1 to 32 and an optional SHA-256 digest. Exit codes are 0 for success, 1 for transfer or integrity failure, and 2 for invalid arguments. Failed command-line downloads discard temporary files. Use the desktop queue to resume.
 
 ```powershell
